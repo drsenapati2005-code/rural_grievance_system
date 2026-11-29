@@ -1,6 +1,6 @@
 # 🌾 Rural Public Service Request & Grievance Management System
 
-> **Multi-Mode Offline & Hardened Web Civic Governance Platform** — Native C11 Console Application (`rural_grievance.c` / `rural_app.exe`), Local Administrative & Folder-Synced Web Portal (`portal_server.py`, `index.html`, `styles.css`, `app.js`), and Hardened Public Web Portal strictly for Citizens & Officials (`public_portal.py`, `public_index.html`, `public_styles.css`, `public_app.js`), unified around a **Dual Ticket ID architecture (`CT-*` & `OFF-*`)**, a **Weighted 0–100% Priority Formula**, hardware-locked Admin isolation, and shared pipe-delimited `.txt` persistence.
+> **Multi-Mode Offline & Hardened Web Civic Governance Platform** — Native C11 Console Application (`rural_grievance.c` / `rural_app.exe`), Local Administrative & Folder-Synced Web Portal (`portal_server.py`, `admin_index.html`, `styles.css`, `app.js`), and Hardened Public Web Portal strictly for Citizens & Officials (`public_portal.py`, `public_index.html`, `public_styles.css`, `public_app.js`), unified around a **Dual Ticket ID architecture (`CT-*` & `OFF-*`)**, a **Weighted 0–100% Priority Formula**, hardware-locked Admin isolation, and shared pipe-delimited `.txt` persistence.
 
 ---
 
@@ -25,7 +25,7 @@ Gram Panchayat offices and rural Common Service Centres (CSCs) manage drinking-w
 This system solves that end-to-end with **zero external databases and zero third-party frameworks**:
 
 - **Interactive C11 Console Engine ([rural_grievance.c](rural_grievance.c), `4,024` lines):** Memory-managed C11 terminal application (`rural_app.exe`) featuring a Singly Linked List master ledger, Binary Search Tree (`O(log n)` lookup), descending Priority Queue triage, LIFO Audit Stack, mouse/keyboard **slide-out left sidebar**, terminal animations, one-time hardware-locked `Ctrl + Shift + A` Admin access, and 19-column pipe-delimited `.txt` persistence.
-- **Local Office & Admin Web Portal ([index.html](index.html), [styles.css](styles.css), [app.js](app.js), [portal_server.py](portal_server.py), [Start_Portal.bat](Start_Portal.bat)):** Serves a clean public-facing *Overview*, *Citizen*, and *Field Officer* UI at `http://127.0.0.1:8765/index.html`, while keeping the **Grievance Register**, **5-file `.txt` Database Hub**, **Master Append-Only Ledger (`panchayat_records.txt`)**, **SLA Engine**, and **Roster Management** concealed inside the Admin Control Center (`Ctrl + Shift + A`, `?sys-admin`, or `#sys-admin`).
+- **Local Office & Admin Web Portal ([admin_index.html](admin_index.html), [styles.css](styles.css), [app.js](app.js), [portal_server.py](portal_server.py), [Start_Portal.bat](Start_Portal.bat)):** Serves a clean public-facing *Overview*, *Citizen*, and *Field Officer* UI at `http://127.0.0.1:8765/admin_index.html`, while keeping the **Grievance Register**, **5-file `.txt` Database Hub**, **Master Append-Only Ledger (`panchayat_records.txt`)**, **SLA Engine**, and **Roster Management** concealed inside the Admin Control Center (`Ctrl + Shift + A`, `?sys-admin`, or `#sys-admin`).
 - **Hardened Public Web Portal — Citizens & Officials Only ([public_portal.py](public_portal.py), [public_index.html](public_index.html), [public_styles.css](public_styles.css), [public_app.js](public_app.js), [Start_Public_Portal.bat](Start_Public_Portal.bat)):** Standalone standard-library Python server (`http://localhost:8080/`) matching the exact public UI layout while enforcing **Zero Admin Surface** (`404` on `/admin*`, `/*.txt`, and `admin_device.key`), `HttpOnly; SameSite=Strict` 15-minute idle sessions, RBAC scoping, 3-attempt login lockouts, XSS/pipe sanitization, strict CSP (`default-src 'self'`), and backend append logging to `panchayat_records.txt`.
 - **Service Scope & Preloaded Baseline Dataset:** Covers `Block HQ` + `5` villages (`Rampur`, `Sitapur`, `Gopalpur`, `Krishnapur`, `Balipur`) and `5` departments (`Water Supply`, `Electricity`, `Roads`, `Sanitation`, `Welfare Schemes`), preloaded with **`50` Citizens**, **`25` Field Officials**, **`66` Grievances** (`10` Pending, `8` In Progress, `8` Escalated, `40` Resolved — including resolved multi-citizen showcase `OFF-517` linking `CT-1017` and `CT-1066`), **`66` History Entries**, and **`137` Master Ledger Records**.
 
@@ -46,7 +46,7 @@ This system solves that end-to-end with **zero external databases and zero third
 - **Department-Scoped Triage Queue:** Orders consolidated active cases (`OFF-*`) by **Priority Score DESC → Petitioner Count DESC → Days Pending DESC**, listing `1` clean work order per active `(village_id, dept_id)` issue.
 - **Co-Petitioner Inspection & Synced Resolution:** Clicking any `OFF-*` work order displays all linked `CT-*` receipts (citizen names, phone numbers, descriptions). Status updates (`Pending`, `In Progress`, `Escalated`), field remarks, and `Resolved` closures automatically synchronize across every linked citizen receipt and prune the finished `OFF-*` node from `pq_front`.
 
-### 4. Concealed Administrative Control Center (Local CLI & `index.html` Only)
+### 4. Concealed Administrative Control Center (Local CLI & `admin_index.html` Only)
 - **Full Grievance Register & `.txt` Hub:** Searchable/filterable ledger table, live status cards and content previews for `citizens.txt`, `officials.txt`, `grievances.txt`, `history.txt`, `panchayat_records.txt`, and `admin_device.key` binding status (`Link Local .txt Folder` / `Import .txt Files` supported).
 - **Roster, Citizen & SLA Controls:** Add/deactivate officers, assign departments, edit/deactivate/delete citizen profiles, run `+1 Day` SLA aging (auto-escalating active cases at `days_pending >= 7` to `Critical` Severity `100` with recomputed percentage score), inspect live DS structures, and view analytics.
 
@@ -127,13 +127,13 @@ rural_grievance_system/
 ├── rural_app.exe                       # Compiled Windows C11 executable
 ├── portal_server.py                    # Local HTTP bridge (127.0.0.1:8765), raw .txt routes & master append (523 lines)
 ├── Start_Portal.bat                    # Launcher for Local Office & Admin Web Portal (:8765)
-├── index.html                          # Local Web UI markup (Overview, Citizen, Officer, concealed Admin) (650 lines)
+├── admin_index.html                    # Local Web UI markup (Overview, Citizen, Officer, concealed Admin) (650 lines)
 ├── styles.css                          # Warm Gram Panchayat stylesheet (537 lines)
 ├── app.js                              # Local portal logic, 0-100% scoring, .txt sync & offline seed (2,564 lines)
 ├── public_portal.py                    # Hardened Citizens & Officials web server (localhost:8080, zero admin) (1,411 lines)
 ├── Start_Public_Portal.bat             # Launcher for Public Web Portal (:8080)
 ├── public_index.html                   # CSP-safe Public UI (zero admin DOM/inline handlers) (386 lines)
-├── public_styles.css                   # Public UI stylesheet matching index.html (469 lines)
+├── public_styles.css                   # Public UI stylesheet matching admin_index.html (469 lines)
 ├── public_app.js                       # Session-cookie API client + 0-100% preview + offline fallback (773 lines)
 ├── citizens.txt                        # Shared Citizen directory (50 rows)
 ├── officials.txt                       # Shared Official accounts (25 rows)
@@ -161,7 +161,7 @@ gcc rural_grievance.c -o rural_app.exe -Wall -Wextra -Werror -std=c11
 ```
 
 ### Option B — Local Office & Admin Web Portal (`127.0.0.1:8765`)
-Double-click **`Start_Portal.bat`** (or run `python portal_server.py` and visit `http://127.0.0.1:8765/index.html`). Press **`Ctrl + Shift + A`** (or visit `?sys-admin` / `#sys-admin`) for the Admin Hub and `.txt` previews.
+Double-click **`Start_Portal.bat`** (or run `python portal_server.py` and visit `http://127.0.0.1:8765/admin_index.html`). Press **`Ctrl + Shift + A`** (or visit `?sys-admin` / `#sys-admin`) for the Admin Hub and `.txt` previews.
 
 ### Option C — Hardened Public Web Portal (`localhost:8080`)
 Double-click **`Start_Public_Portal.bat`** (or run `python public_portal.py` and visit `http://localhost:8080/`) for strict Citizen & Official web access with zero Admin endpoints.
@@ -171,5 +171,5 @@ Double-click **`Start_Public_Portal.bat`** (or run `python public_portal.py` and
 ## ✅ Verification & Deliverables
 
 - **C11 Build & Binary Verification:** Compiled `rural_grievance.c` with `-Wall -Wextra -Werror -std=c11` (`0` errors/warnings); verified `66`-record seeding (`OFF-517` resolved showcase), Tier-1 duplicate guard, Tier-2 co-petitioner linking (`OFF-502` weighted `76%` score), hardware-locked `--bind-admin` / `Ctrl+Shift+A` SLA escalation (`63%` at Day 9), and `|` → `/` sanitization.
-- **Public & Bridge Web Verification:** Verified `py_compile` on `portal_server.py` & `public_portal.py`, JS balance checks (`mode=None, stack=[]`) across `app.js` & `public_app.js`, all `34` inline handlers in `index.html`, HTTP `404` on `/admin*` & raw `.txt`/`.key` in `public_portal.py`, RBAC & 3-attempt `429` lockouts, `PUBLIC` master log appends into `panchayat_records.txt`, and C CLI cross-reload parity.
+- **Public & Bridge Web Verification:** Verified `py_compile` on `portal_server.py` & `public_portal.py`, JS balance checks (`mode=None, stack=[]`) across `app.js` & `public_app.js`, all `34` inline handlers in `admin_index.html`, HTTP `404` on `/admin*` & raw `.txt`/`.key` in `public_portal.py`, RBAC & 3-attempt `429` lockouts, `PUBLIC` master log appends into `panchayat_records.txt`, and C CLI cross-reload parity.
 - **Project Report Deliverable:** [Rural_Grievance_Capstone_Report.pdf](Rural_Grievance_Capstone_Report.pdf) (`14` pages, PMEC 2026–2027 format).

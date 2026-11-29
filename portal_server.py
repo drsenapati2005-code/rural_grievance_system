@@ -1,6 +1,6 @@
 """Local folder synchronization server for the Rural Grievance System.
 
-Serves index.html strictly on localhost (127.0.0.1) and persists every record
+Serves admin_index.html strictly on localhost (127.0.0.1) and persists every record
 change directly into the project folder:
   - Strictly appends immutable chronological entries to panchayat_records.txt
   - Syncs citizens.txt, officials.txt, grievances.txt, history.txt in the exact
@@ -23,7 +23,7 @@ FILE_GRIEVANCES = os.path.join(BASE_DIR, "grievances.txt")
 FILE_HISTORY = os.path.join(BASE_DIR, "history.txt")
 FILE_MASTER_LOG = os.path.join(BASE_DIR, "panchayat_records.txt")
 FILE_DEVICE_KEY = os.path.join(BASE_DIR, "admin_device.key")
-FILE_INDEX = os.path.join(BASE_DIR, "index.html")
+FILE_ADMIN_INDEX = os.path.join(BASE_DIR, "admin_index.html")
 
 IO_LOCK = threading.Lock()
 
@@ -394,7 +394,7 @@ def write_folder_snapshot(snapshot):
 
 
 class PortalHandler(BaseHTTPRequestHandler):
-    """HTTP request handler serving index.html and folder append/sync APIs."""
+    """HTTP request handler serving admin_index.html and folder append/sync APIs."""
 
     server_version = "RuralPortalLocal/1.0"
 
@@ -422,8 +422,8 @@ class PortalHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         static_routes = {
-            "/": ("index.html", "text/html; charset=utf-8"),
-            "/index.html": ("index.html", "text/html; charset=utf-8"),
+            "/": ("admin_index.html", "text/html; charset=utf-8"),
+            "/admin_index.html": ("admin_index.html", "text/html; charset=utf-8"),
             "/styles.css": ("styles.css", "text/css; charset=utf-8"),
             "/app.js": ("app.js", "application/javascript; charset=utf-8"),
             "/citizens.txt": ("citizens.txt", "text/plain; charset=utf-8"),

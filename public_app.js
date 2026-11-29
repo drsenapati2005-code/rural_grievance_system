@@ -23,12 +23,16 @@
     ]
   };
 
+  const PUBLIC_ORIGINS = ['http://localhost:8080', 'http://127.0.0.1:8080'];
+  const PUBLIC_TABS = new Set(['overview', 'citizen', 'official']);
+
   let metaState = OFFLINE_PUBLIC_META;
   let currentSession = null;
   let feedbackTargetId = 0;
   let officialState = { active_cases: [], resolved_tickets: [], history: [] };
   let selectedOfficialCaseId = 0;
   let toastTimer = null;
+  let activeTab = 'overview';
 
   function $(id) {
     return document.getElementById(id);
@@ -109,9 +113,49 @@
     return Number.isNaN(n) ? 0 : n;
   }
 
+  function getTabTargetHash() {
+    if (activeTab && activeTab !== 'overview' && PUBLIC_TABS.has(activeTab)) {
+      return `#${activeTab}`;
+    }
+    const rawHash = (window.location.hash || '').replace('#', '').toLowerCase();
+    return rawHash && rawHash !== 'overview' && PUBLIC_TABS.has(rawHash) ? `#${rawHash}` : '';
+  }
+
+  async function findLivePublicOrigin(timeoutMs = 800) {
+    for (const origin of PUBLIC_ORIGINS) {
+      let timer = null;
+      try {
+        const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+        if (ctrl) {
+          timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        }
+        const resp = await fetch(`${origin}/api/meta`, {
+          method: 'GET',
+          cache: 'no-store',
+          signal: ctrl ? ctrl.signal : undefined
+        });
+        if (timer) clearTimeout(timer);
+        if (resp.ok) return origin;
+      } catch (_e) {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    return '';
+  }
+
+  function redirectToPublicOrigin(origin) {
+    window.location.replace(`${origin}/${getTabTargetHash()}`);
+  }
+
   async function apiRequest(url, options) {
     if (window.location.protocol === 'file:') {
-      throw new Error('Open http://localhost:8080/ via Start_Public_Portal.bat to sign in and submit updates.');
+      const liveOrigin = await findLivePublicOrigin(1200);
+      if (liveOrigin) {
+        redirectToPublicOrigin(liveOrigin);
+        await new Promise((resolve) => setTimeout(resolve, 4000));
+        return {};
+      }
+      throw new Error('Live server is offline. Double-click Start_Public_Portal.bat (or open http://localhost:8080/) to sign in and submit updates.');
     }
     const cfg = Object.assign({ credentials: 'same-origin' }, options || {});
     if (cfg.body && typeof cfg.body === 'object') {
@@ -145,6 +189,13 @@
 
   /* ── Portal Tab Navigation ── */
   async function switchTab(id) {
+    activeTab = PUBLIC_TABS.has(id) ? id : 'overview';
+    if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
+      const nextHash = activeTab === 'overview' ? window.location.pathname : `#${activeTab}`;
+      if (window.history && typeof window.history.replaceState === 'function') {
+        window.history.replaceState(null, '', nextHash);
+      }
+    }
     document.querySelectorAll('.tab-btn').forEach((t) => {
       t.classList.toggle('active', t.getAttribute('data-tab') === id);
     });
@@ -184,9 +235,9 @@
     if (window.location.protocol !== 'file:') {
       return await apiRequest('/api/meta', { method: 'GET' });
     }
-    for (const origin of ['http://localhost:8080', 'http://127.0.0.1:8080']) {
+    for (const origin of PUBLIC_ORIGINS) {
       try {
-        const resp = await fetch(`${origin}/api/meta`);
+        const resp = await fetch(`${origin}/api/meta`, { cache: 'no-store' });
         if (resp.ok) return await resp.json();
       } catch (_e) { /* offline preview */ }
     }
@@ -745,10 +796,25 @@
   }
 
   async function init() {
+    const rawHash = (window.location.hash || '').replace('#', '').toLowerCase();
+    const initialTab = PUBLIC_TABS.has(rawHash) ? rawHash : 'overview';
+    activeTab = initialTab;
+
+    if (window.location.protocol === 'file:') {
+      const liveOrigin = await findLivePublicOrigin(800);
+      if (liveOrigin) {
+        redirectToPublicOrigin(liveOrigin);
+        return;
+      }
+    }
+
     bindEvents();
     await renderOverview();
     if (window.location.protocol === 'file:') {
       updatePortalAuthViews();
+      if (initialTab !== 'overview') {
+        await switchTab(initialTab);
+      }
       return;
     }
     try {
@@ -766,6 +832,9 @@
       }
     } catch (_e) {
       updatePortalAuthViews();
+    }
+    if (initialTab !== 'overview') {
+      await switchTab(initialTab);
     }
   }
 
