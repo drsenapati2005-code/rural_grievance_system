@@ -1,0 +1,773 @@
+/* Public Civic Portal Application Logic — Matching index UI with Cookie Auth & Zero Client Storage */
+(function () {
+  'use strict';
+
+  const OFFLINE_PUBLIC_META = {
+    villages: ['Block HQ', 'Rampur', 'Sitapur', 'Gopalpur', 'Krishnapur', 'Balipur'],
+    departments: ['Water Supply', 'Electricity', 'Roads', 'Sanitation', 'Welfare Schemes'],
+    stats: { total_tickets: 66, pending: 10, in_progress: 8, escalated: 8, resolved_tickets: 40, citizens: 50 },
+    dept_summary: [
+      { total: 14, pending: 6, in_progress: 1, escalated: 0, resolved: 7, avg_rating: 4.4 },
+      { total: 15, pending: 1, in_progress: 2, escalated: 3, resolved: 9, avg_rating: 4.4 },
+      { total: 13, pending: 1, in_progress: 2, escalated: 2, resolved: 8, avg_rating: 4.7 },
+      { total: 11, pending: 1, in_progress: 1, escalated: 2, resolved: 7, avg_rating: 3.9 },
+      { total: 13, pending: 1, in_progress: 2, escalated: 1, resolved: 9, avg_rating: 5.0 }
+    ],
+    village_summary: [
+      { total: 0, active: 0 },
+      { total: 14, active: 6 },
+      { total: 15, active: 6 },
+      { total: 14, active: 6 },
+      { total: 11, active: 4 },
+      { total: 12, active: 4 }
+    ]
+  };
+
+  let metaState = OFFLINE_PUBLIC_META;
+  let currentSession = null;
+  let feedbackTargetId = 0;
+  let officialState = { active_cases: [], resolved_tickets: [], history: [] };
+  let selectedOfficialCaseId = 0;
+  let toastTimer = null;
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function escapeHtml(val) {
+    return String(val == null ? '' : val)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function toast(msg, type) {
+    const el = $('toast');
+    if (!el) return;
+    el.className = '';
+    const cls = {
+      success: 'toast-success',
+      error: 'toast-error',
+      warn: 'toast-warn',
+      info: 'toast-info'
+    }[type || 'success'] || 'toast-success';
+    el.textContent = msg;
+    el.classList.add(cls, 'toast-show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('toast-show'), 3200);
+  }
+
+  function alertHtml(msg, type) {
+    return `<div class="alert alert-${escapeHtml(type || 'info')}">${escapeHtml(msg)}</div>`;
+  }
+
+  function statusBadge(s) {
+    const map = {
+      'Pending': 'badge-pending',
+      'In Progress': 'badge-progress',
+      'Escalated': 'badge-escalated',
+      'Resolved': 'badge-resolved'
+    };
+    return `<span class="badge ${map[s] || 'badge-pending'}">${escapeHtml(s || 'Pending')}</span>`;
+  }
+
+  function priPill(p) {
+    const val = Math.max(0, Math.min(100, Number(p) || 0));
+    const cls = val >= 75 ? 'p10' : val >= 50 ? 'p7' : 'p5';
+    return `<span class="priority-pill ${cls}">${val}%</span>`;
+  }
+
+  function updateCitPriorityPreview() {
+    const el = $('grv-score-preview');
+    if (!el) return;
+    const sev = Number($('grv-severity')?.value || 50);
+    const pop = Math.max(0, Number($('grv-affected')?.value || 150));
+    const rec = Math.max(1, Number($('grv-recurrence')?.value || 1));
+    const imp = Math.min(100, pop / 10);
+    const rsc = Math.min(100, rec * 25);
+    const score = Math.min(100, Math.max(0, Math.round(0.40 * sev + 0.30 * imp + 0.15 * rsc)));
+    el.textContent = `Weighted Priority Score: ${score}% (Sev ${sev}·40% + Imp ${Math.round(imp)}·30% + Rec ${Math.round(rsc)}·15% + Wait 0·15%)`;
+  }
+
+  function starsHtml(r) {
+    const num = Number(r) || 0;
+    if (!num) return '<span class="muted-p">—</span>';
+    return `<span class="stars">${'★'.repeat(num)}${'☆'.repeat(5 - num)}</span>`;
+  }
+
+  function kpi(label, val, col) {
+    return `<div class="kpi"><div class="kpi-label">${escapeHtml(label)}</div>` +
+      `<div class="kpi-value ${escapeHtml(col)}">${escapeHtml(val)}</div></div>`;
+  }
+
+  function parseNumericId(raw) {
+    const s = String(raw == null ? '' : raw).trim().replace(/^#/, '').toUpperCase();
+    const cleaned = s.replace(/^CT-?/, '').replace(/^OFF-?/, '');
+    const n = parseInt(cleaned, 10);
+    return Number.isNaN(n) ? 0 : n;
+  }
+
+  async function apiRequest(url, options) {
+    if (window.location.protocol === 'file:') {
+      throw new Error('Open http://localhost:8080/ via Start_Public_Portal.bat to sign in and submit updates.');
+    }
+    const cfg = Object.assign({ credentials: 'same-origin' }, options || {});
+    if (cfg.body && typeof cfg.body === 'object') {
+      cfg.headers = Object.assign({ 'Content-Type': 'application/json' }, cfg.headers || {});
+      cfg.body = JSON.stringify(cfg.body);
+    }
+    const resp = await fetch(url, cfg);
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_e) {
+      data = {};
+    }
+    if (resp.status === 401 && !url.startsWith('/api/auth/')) {
+      handleSessionExpired();
+    }
+    if (!resp.ok) {
+      const err = new Error(data.error || `Request failed (${resp.status})`);
+      err.status = resp.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
+  function handleSessionExpired() {
+    currentSession = null;
+    updatePortalAuthViews();
+    toast('Session expired after inactivity. Please sign in again.', 'warn');
+  }
+
+  /* ── Portal Tab Navigation ── */
+  async function switchTab(id) {
+    document.querySelectorAll('.tab-btn').forEach((t) => {
+      t.classList.toggle('active', t.getAttribute('data-tab') === id);
+    });
+    document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
+    const target = $('panel-' + id);
+    if (target) target.classList.add('active');
+
+    if (id === 'overview') {
+      await renderOverview();
+    } else if (id === 'citizen' && currentSession && currentSession.role === 'citizen') {
+      await renderMyGrievances();
+    } else if (id === 'official' && currentSession && currentSession.role === 'official') {
+      await renderOfficialDash();
+    }
+  }
+
+  function updatePortalAuthViews() {
+    const isCit = currentSession && currentSession.role === 'citizen';
+    const isOff = currentSession && currentSession.role === 'official';
+
+    $('cit-auth').classList.toggle('is-hidden', Boolean(isCit));
+    $('cit-dash').classList.toggle('is-hidden', !isCit);
+    $('off-auth').classList.toggle('is-hidden', Boolean(isOff));
+    $('off-dash').classList.toggle('is-hidden', !isOff);
+
+    if (isCit) {
+      $('cit-welcome').textContent = `Welcome, ${currentSession.name}!`;
+      $('cit-info').textContent = `Citizen ID: #${currentSession.citizen_id}  ·  Phone: ${currentSession.phone_masked || 'Verified'}`;
+    } else if (isOff) {
+      $('off-welcome').textContent = `Officer ${currentSession.name} (#${currentSession.official_id})`;
+      $('off-dept-info').textContent = `Assigned Department: ${currentSession.department}`;
+    }
+  }
+
+  /* ── SECTION 1: OVERVIEW ── */
+  async function fetchOverviewMeta() {
+    if (window.location.protocol !== 'file:') {
+      return await apiRequest('/api/meta', { method: 'GET' });
+    }
+    for (const origin of ['http://localhost:8080', 'http://127.0.0.1:8080']) {
+      try {
+        const resp = await fetch(`${origin}/api/meta`);
+        if (resp.ok) return await resp.json();
+      } catch (_e) { /* offline preview */ }
+    }
+    return OFFLINE_PUBLIC_META;
+  }
+
+  async function renderOverview() {
+    let data = OFFLINE_PUBLIC_META;
+    try {
+      const fetched = await fetchOverviewMeta();
+      if (fetched && fetched.stats && fetched.stats.total_tickets !== undefined &&
+          Array.isArray(fetched.dept_summary) && Array.isArray(fetched.village_summary)) {
+        data = fetched;
+      }
+    } catch (_e) {
+      data = OFFLINE_PUBLIC_META;
+    }
+    metaState = data;
+    const stats = data.stats || {};
+
+    $('kpi-row').innerHTML = [
+      kpi('Total Tickets', stats.total_tickets ?? 0, 'blue'),
+      kpi('Pending',       stats.pending ?? 0,       'yellow'),
+      kpi('In Progress',   stats.in_progress ?? 0,   'purple'),
+      kpi('Escalated 🚨',  stats.escalated ?? 0,     'red'),
+      kpi('Resolved ✅',   stats.resolved_tickets ?? 0, 'green'),
+      kpi('Citizens',      stats.citizens ?? 0,      'blue')
+    ].join('');
+
+    const ds = data.dept_summary || [];
+    $('dept-tbody').innerHTML = (data.departments || []).map((dep, i) => {
+      const row = ds[i] || { total: 0, pending: 0, in_progress: 0, escalated: 0, resolved: 0, avg_rating: 0 };
+      const avg = row.avg_rating > 0 ? `${Number(row.avg_rating).toFixed(1)}/5` : '—';
+      const escCell = row.escalated > 0 ? `<span class="text-red">${row.escalated}</span>` : '0';
+      return `<tr>
+        <td><span class="dept-chip">${escapeHtml(dep)}</span></td>
+        <td>${row.total}</td><td>${row.pending}</td><td>${row.in_progress}</td>
+        <td>${escCell}</td>
+        <td>${row.resolved}</td><td>${escapeHtml(avg)}</td>
+      </tr>`;
+    }).join('');
+
+    const vs = data.village_summary || [];
+    $('village-tbody').innerHTML = (data.villages || []).map((v, i) => {
+      const row = vs[i] || { total: 0, active: 0 };
+      const actCell = row.active > 0 ? `<span class="text-orange">${row.active}</span>` : '0';
+      return `<tr>
+        <td><span class="village-chip">${escapeHtml(v)}</span></td>
+        <td>${row.total}</td>
+        <td>${actCell}</td>
+      </tr>`;
+    }).join('');
+
+    populateSelects();
+  }
+
+  function populateSelects() {
+    const vSel = $('grv-village');
+    if (vSel && vSel.options.length === 0 && Array.isArray(metaState.villages)) {
+      metaState.villages.forEach((v, i) => {
+        if (i === 0) return;
+        const opt = document.createElement('option');
+        opt.value = String(i);
+        opt.textContent = v;
+        vSel.appendChild(opt);
+      });
+    }
+    const dSel = $('grv-dept');
+    if (dSel && dSel.options.length === 0 && Array.isArray(metaState.departments)) {
+      metaState.departments.forEach((d, i) => {
+        const opt = document.createElement('option');
+        opt.value = String(i);
+        opt.textContent = d;
+        dSel.appendChild(opt);
+      });
+    }
+  }
+
+  /* ── SECTION 2: CITIZEN PORTAL ── */
+  function showCitAuthMode() {
+    $('cit-auth-mode').classList.remove('is-hidden');
+    $('cit-login-form').classList.add('is-hidden');
+    $('cit-register-form').classList.add('is-hidden');
+  }
+
+  function showCitLogin() {
+    $('cit-auth-mode').classList.add('is-hidden');
+    $('cit-login-form').classList.remove('is-hidden');
+    $('cit-register-form').classList.add('is-hidden');
+    $('cit-login-alert').innerHTML = '';
+  }
+
+  function showCitRegister() {
+    $('cit-auth-mode').classList.add('is-hidden');
+    $('cit-register-form').classList.remove('is-hidden');
+    $('cit-login-form').classList.add('is-hidden');
+    $('cit-reg-alert').innerHTML = '';
+  }
+
+  async function citizenRegister() {
+    $('cit-reg-alert').innerHTML = '';
+    try {
+      const res = await apiRequest('/api/auth/citizen/register', {
+        method: 'POST',
+        body: {
+          name: $('reg-name').value.trim(),
+          aadhaar: $('reg-aadhaar').value.trim(),
+          phone: $('reg-phone').value.trim()
+        }
+      });
+      currentSession = { role: 'citizen', ...res.citizen };
+      updatePortalAuthViews();
+      await renderMyGrievances();
+      await renderOverview();
+      toast(`Registered! Citizen ID: #${res.citizen.citizen_id}`);
+    } catch (err) {
+      $('cit-reg-alert').innerHTML = alertHtml(err.message, 'danger');
+      toast(err.message, 'error');
+    }
+  }
+
+  async function citizenLogin() {
+    $('cit-login-alert').innerHTML = '';
+    try {
+      const res = await apiRequest('/api/auth/citizen/login', {
+        method: 'POST',
+        body: {
+          identifier: $('cit-aadhaar').value.trim(),
+          phone: $('cit-phone').value.trim()
+        }
+      });
+      currentSession = { role: 'citizen', ...res.citizen };
+      updatePortalAuthViews();
+      await renderMyGrievances();
+      toast(`Welcome, ${res.citizen.name}!`);
+    } catch (err) {
+      $('cit-login-alert').innerHTML = alertHtml(err.message, 'danger');
+      toast(err.message, 'error');
+    }
+  }
+
+  async function citizenLogout() {
+    await apiRequest('/api/auth/logout', { method: 'POST', body: {} });
+    currentSession = null;
+    updatePortalAuthViews();
+    showCitAuthMode();
+    $('submit-receipt').innerHTML = '';
+    $('submit-alert').innerHTML = '';
+    $('track-result').innerHTML = '';
+    $('reopen-result').innerHTML = '';
+    $('feedback-panel').classList.add('is-hidden');
+    toast('Logged out safely.', 'info');
+  }
+
+  async function citizenSubmit() {
+    $('submit-alert').innerHTML = '';
+    $('submit-receipt').innerHTML = '';
+    try {
+      const sev = Number($('grv-severity').value || 50);
+      const pop = Math.max(1, parseInt($('grv-affected').value || '150', 10) || 150);
+      const rec = Math.max(1, parseInt($('grv-recurrence').value || '1', 10) || 1);
+      const res = await apiRequest('/api/citizen/submit', {
+        method: 'POST',
+        body: {
+          village_id: Number($('grv-village').value),
+          dept_id: Number($('grv-dept').value),
+          severity: sev,
+          affected_population: pop,
+          recurrence_count: rec,
+          is_hazard: sev >= 100,
+          description: $('grv-desc').value.trim()
+        }
+      });
+      const t = res.ticket;
+      const receiptTitle = res.linked_existing
+        ? '🔗 Attached to Active Field Investigation'
+        : '✅ Grievance Registered — Dual Receipt';
+      $('submit-receipt').innerHTML = `
+        <div class="receipt">
+          <div class="receipt-head">${receiptTitle}</div>
+          <div class="receipt-grid">
+            <span class="r-label">Citizen Ticket</span><span class="r-val">CT-${t.citizen_ticket_id}</span>
+            <span class="r-label">Official Case</span><span class="r-val">OFF-${t.official_ticket_id} (${t.petitioner_count} ${t.petitioner_count === 1 ? 'citizen' : 'citizens'})</span>
+            <span class="r-label">Category</span><span class="r-val">${escapeHtml(t.department)}</span>
+            <span class="r-label">Village</span><span class="r-val">${escapeHtml(t.village)}</span>
+            <span class="r-label">Priority Score</span><span class="r-val">${t.priority}% (${t.priority >= 75 ? 'Critical/High' : t.priority >= 50 ? 'Elevated' : 'Standard'})</span>
+            <span class="r-label">Status</span><span class="r-val">${escapeHtml(t.status)}</span>
+            <span class="r-label">Submitted At</span><span class="r-val">${escapeHtml(t.submitted_at)}</span>
+          </div>
+        </div>`;
+      $('grv-desc').value = '';
+      $('grv-severity').value = '50';
+      $('grv-affected').value = '150';
+      $('grv-recurrence').value = '1';
+      updateCitPriorityPreview();
+      await renderMyGrievances();
+      await renderOverview();
+      toast(`Ticket CT-${t.citizen_ticket_id} (Case OFF-${t.official_ticket_id}) submitted!`);
+    } catch (err) {
+      $('submit-alert').innerHTML = alertHtml(err.message, 'danger');
+    }
+  }
+
+  async function citizenTrack() {
+    const raw = $('track-id').value.trim();
+    const el = $('track-result');
+    el.innerHTML = '';
+    try {
+      const res = await apiRequest(`/api/citizen/track?id=${encodeURIComponent(raw)}`, { method: 'GET' });
+      const g = res.ticket;
+      el.innerHTML = `
+        <div class="alert alert-info">
+          <strong>CT-${g.citizen_ticket_id}</strong> · <strong>OFF-${g.official_ticket_id}</strong> (${g.petitioner_count} co-petitioner(s))<br>
+          ${escapeHtml(g.department)} · ${escapeHtml(g.village)}<br>
+          Priority Score: ${g.priority}% · Days: ${g.days_pending}<br>
+          ${statusBadge(g.status)}<br>
+          <small class="muted-p">${escapeHtml(g.description)}</small>
+          ${g.remarks ? `<br><small>Remarks: ${escapeHtml(g.remarks)}</small>` : ''}
+        </div>`;
+    } catch (err) {
+      el.innerHTML = alertHtml(err.message, 'danger');
+    }
+  }
+
+  async function renderMyGrievances() {
+    if (!currentSession || currentSession.role !== 'citizen') return;
+    const data = await apiRequest('/api/citizen/grievances', { method: 'GET' });
+    const list = data.tickets || [];
+    $('my-grievances-tbody').innerHTML = list.length
+      ? list.map((g) => {
+          const petTxt = `${g.petitioner_count} ${g.petitioner_count === 1 ? 'rpt' : 'rpts'}`;
+          const fbCell = g.status === 'Resolved' && g.rating === 0
+            ? `<button type="button" class="btn btn-warn btn-sm" data-rate-tid="${g.citizen_ticket_id}">⭐ Rate</button>`
+            : g.rating > 0 ? starsHtml(g.rating) : '—';
+          return `<tr>
+            <td><strong>CT-${g.citizen_ticket_id}</strong><br><span class="pet-chip">OFF-${g.official_ticket_id} · ${escapeHtml(petTxt)}</span></td>
+            <td><span class="village-chip">${escapeHtml(g.village)}</span></td>
+            <td><span class="dept-chip">${escapeHtml(g.department)}</span></td>
+            <td>${priPill(g.priority)}</td>
+            <td>${g.days_pending}</td>
+            <td>${statusBadge(g.status)}</td>
+            <td>${fbCell}</td>
+          </tr>`;
+        }).join('')
+      : '<tr><td colspan="7" class="tc-center">No grievances on record</td></tr>';
+  }
+
+  async function citizenReopen() {
+    const raw = $('reopen-id').value.trim();
+    const el = $('reopen-result');
+    el.innerHTML = '';
+    try {
+      const res = await apiRequest('/api/citizen/reopen', {
+        method: 'POST',
+        body: { ticket_id: raw }
+      });
+      const g = res.ticket;
+      el.innerHTML = alertHtml(`CT-${g.citizen_ticket_id} reopened (Case OFF-${g.official_ticket_id}) — status reset to ${g.status}.`, 'success');
+      await renderMyGrievances();
+      await renderOverview();
+      toast(`CT-${g.citizen_ticket_id} reopened!`);
+    } catch (err) {
+      el.innerHTML = alertHtml(err.message, 'danger');
+    }
+  }
+
+  function showFeedbackPanel(tid) {
+    feedbackTargetId = tid;
+    $('fb-tid').textContent = String(tid);
+    $('fb-comment').value = '';
+    $('feedback-panel').classList.remove('is-hidden');
+    $('feedback-panel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  async function submitFeedback() {
+    if (!feedbackTargetId) return;
+    try {
+      await apiRequest('/api/citizen/feedback', {
+        method: 'POST',
+        body: {
+          ticket_id: feedbackTargetId,
+          rating: Number($('fb-rating').value),
+          feedback: $('fb-comment').value.trim()
+        }
+      });
+      $('feedback-panel').classList.add('is-hidden');
+      await renderMyGrievances();
+      toast(`Feedback recorded for CT-${feedbackTargetId}!`);
+      feedbackTargetId = 0;
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+
+  /* ── SECTION 3: FIELD OFFICER PORTAL ── */
+  async function officialLogin() {
+    $('off-lock-alert').innerHTML = '';
+    try {
+      const res = await apiRequest('/api/auth/official/login', {
+        method: 'POST',
+        body: {
+          username: $('off-uname').value.trim(),
+          password: $('off-pass').value
+        }
+      });
+      $('off-pass').value = '';
+      currentSession = { role: 'official', ...res.official };
+      updatePortalAuthViews();
+      await renderOfficialDash();
+      toast(`Welcome, ${res.official.name}!`);
+    } catch (err) {
+      $('off-lock-alert').innerHTML = alertHtml(err.message, 'danger');
+    }
+  }
+
+  async function officialLogout() {
+    await apiRequest('/api/auth/logout', { method: 'POST', body: {} });
+    currentSession = null;
+    selectedOfficialCaseId = 0;
+    updatePortalAuthViews();
+    $('off-uname').value = '';
+    $('off-pass').value = '';
+    $('off-detail-result').innerHTML = '';
+    $('off-upd-result').innerHTML = '';
+    $('off-esc-result').innerHTML = '';
+    $('off-res-result').innerHTML = '';
+    toast('Logged out.', 'info');
+  }
+
+  function selectOfficialCase(otid) {
+    selectedOfficialCaseId = otid;
+    $('off-view-id').value = `OFF-${otid}`;
+    $('off-upd-id').value = `OFF-${otid}`;
+    $('off-esc-id').value = `OFF-${otid}`;
+    $('off-res-id').value = `OFF-${otid}`;
+    renderOfficialPriorityQueue();
+    officialViewDetails();
+  }
+
+  function renderOfficialPriorityQueue() {
+    const active = officialState.active_cases || [];
+    $('off-pq-display').innerHTML = active.length
+      ? active.map((c, i) => {
+          const escCls = c.status === 'Escalated' ? ' pq-escalated' : '';
+          const selCls = selectedOfficialCaseId === c.official_ticket_id ? ' pq-selected' : '';
+          const cids = (c.linked_tickets || []).map((lt) => `CT-${lt.citizen_ticket_id}`).join(', ');
+          const hazTxt = c.is_hazard ? ' · <span class="text-danger-inline">⚠ Hazard</span>' : '';
+          const remTxt = c.remarks ? ` · <em>${escapeHtml(c.remarks.slice(0, 40))}…</em>` : '';
+          return `
+            <div class="pq-item${escCls}${selCls}" data-case-id="${c.official_ticket_id}" title="Click to inspect & select OFF-${c.official_ticket_id}">
+              <div class="pq-rank">#${i + 1}</div>
+              <div class="pq-info">
+                <div class="pq-ticket">OFF-${c.official_ticket_id} — ${escapeHtml(c.department)} (${c.petitioner_count} ${c.petitioner_count === 1 ? 'Citizen' : 'Citizens'})</div>
+                <div class="pq-sub">
+                  ${escapeHtml(c.village)} · Day ${c.days_pending} · ${escapeHtml(cids)}${hazTxt}${remTxt}
+                </div>
+              </div>
+              ${priPill(c.priority)} ${statusBadge(c.status)}
+            </div>`;
+        }).join('')
+      : '<p class="muted-p">No active consolidated cases in your department.</p>';
+  }
+
+  function officialViewDetails() {
+    const num = parseNumericId($('off-view-id').value);
+    const el = $('off-detail-result');
+    if (!num) {
+      el.innerHTML = alertHtml('Enter an Official Case ID (OFF-502) or Citizen Ticket ID (CT-1002).', 'warn');
+      return;
+    }
+
+    const activeMatch = (officialState.active_cases || []).find(
+      (c) => c.official_ticket_id === num || (c.linked_tickets || []).some((lt) => lt.citizen_ticket_id === num)
+    );
+    if (activeMatch) {
+      const citLines = (activeMatch.linked_tickets || []).map(
+        (lt) => `<div><strong>CT-${lt.citizen_ticket_id}</strong> · ${escapeHtml(lt.citizen_name)} (${escapeHtml(lt.citizen_phone)}) — <em>${escapeHtml(lt.description)}</em></div>`
+      ).join('');
+      el.innerHTML = `<div class="alert alert-info detail-box">
+        <strong>OFF-${activeMatch.official_ticket_id}</strong> ${statusBadge(activeMatch.status)} · <strong>${activeMatch.petitioner_count} Citizens Reported</strong><br>
+        Village: ${escapeHtml(activeMatch.village)} · Dept: ${escapeHtml(activeMatch.department)}<br>
+        Priority: ${activeMatch.priority} · Max Days: ${activeMatch.days_pending} · Hazard: ${activeMatch.is_hazard ? 'YES' : 'No'}
+        ${activeMatch.remarks ? `<br>Remarks: ${escapeHtml(activeMatch.remarks)}` : ''}
+        <div class="linked-pet-list">${citLines}</div>
+      </div>`;
+      return;
+    }
+
+    const resList = (officialState.resolved_tickets || []).filter(
+      (r) => r.official_ticket_id === num || r.citizen_ticket_id === num
+    );
+    if (resList.length) {
+      const r0 = resList[0];
+      const citLines = resList.map(
+        (lt) => `<div><strong>CT-${lt.citizen_ticket_id}</strong> · ${escapeHtml(lt.citizen_name)} (${escapeHtml(lt.citizen_phone)}) — <em>${escapeHtml(lt.description)}</em> ${lt.rating ? `· ${starsHtml(lt.rating)}` : ''}</div>`
+      ).join('');
+      el.innerHTML = `<div class="alert alert-info detail-box">
+        <strong>OFF-${r0.official_ticket_id}</strong> ${statusBadge('Resolved')}<br>
+        Village: ${escapeHtml(r0.village)} · Dept: ${escapeHtml(r0.department)} · Resolved At: ${escapeHtml(r0.resolved_at || '—')}
+        ${r0.remarks ? `<br>Remarks: ${escapeHtml(r0.remarks)}` : ''}
+        <div class="linked-pet-list">${citLines}</div>
+      </div>`;
+      return;
+    }
+
+    el.innerHTML = alertHtml('Case or Ticket not found in your department.', 'danger');
+  }
+
+  async function renderOfficialDash() {
+    if (!currentSession || currentSession.role !== 'official') return;
+    officialState = await apiRequest('/api/official/cases', { method: 'GET' });
+    renderOfficialPriorityQueue();
+
+    const resolved = officialState.resolved_tickets || [];
+    $('off-archive-tbody').innerHTML = resolved.length
+      ? resolved.map((g) => `<tr>
+          <td><strong>CT-${g.citizen_ticket_id}</strong><br><span class="pet-chip">OFF-${g.official_ticket_id}</span></td>
+          <td>${escapeHtml(g.village)}</td>
+          <td>${escapeHtml(g.department)}</td>
+          <td class="text-rem-sm">${escapeHtml(g.resolved_at || '—')}</td>
+          <td>${starsHtml(g.rating)}</td>
+          <td class="text-rem-sm">${escapeHtml(g.remarks || '—')}</td>
+        </tr>`).join('')
+      : '<tr><td colspan="6" class="tc-center">No resolved tickets yet</td></tr>';
+
+    const hist = officialState.history || [];
+    $('off-history-display').innerHTML = hist.length
+      ? hist.slice(0, 20).map((h, i) => {
+          const ref = h.ticket_id >= 1001 ? `CT-${h.ticket_id}` : `OFF-${h.ticket_id}`;
+          return `
+            <div class="stack-item">
+              <div class="stack-num">${i + 1}</div>
+              <div>
+                <span class="text-accent-bold">${escapeHtml(ref)}</span>
+                <span class="text-meta-sm"> [${escapeHtml(h.actor)}] ${escapeHtml(h.timestamp)}</span><br>
+                <span class="text-orange">${escapeHtml(h.action)}</span>
+              </div>
+            </div>`;
+        }).join('')
+      : '<p class="muted-p">No history entries</p>';
+  }
+
+  async function officialUpdateStatus() {
+    const el = $('off-upd-result');
+    el.innerHTML = '';
+    try {
+      const res = await apiRequest('/api/official/update', {
+        method: 'POST',
+        body: {
+          official_ticket_id: $('off-upd-id').value.trim(),
+          status: $('off-upd-status').value,
+          remarks: $('off-upd-remarks').value.trim()
+        }
+      });
+      el.innerHTML = alertHtml(`✅ Case OFF-${res.official_ticket_id} updated → ${res.status} (${res.synced_citizen_tickets} linked receipt(s) synced)`, 'success');
+      $('off-upd-remarks').value = '';
+      await renderOfficialDash();
+      await renderOverview();
+      toast(`Status updated to ${res.status}`);
+    } catch (err) {
+      el.innerHTML = alertHtml(err.message, 'danger');
+    }
+  }
+
+  async function officialEscalate() {
+    const el = $('off-esc-result');
+    el.innerHTML = '';
+    try {
+      const res = await apiRequest('/api/official/update', {
+        method: 'POST',
+        body: {
+          official_ticket_id: $('off-esc-id').value.trim(),
+          status: 'Escalated',
+          remarks: ''
+        }
+      });
+      el.innerHTML = alertHtml(`🚨 Case OFF-${res.official_ticket_id} escalated to Priority 10 (${res.synced_citizen_tickets} receipt(s) synced)`, 'warn');
+      await renderOfficialDash();
+      await renderOverview();
+      toast(`Case OFF-${res.official_ticket_id} escalated`, 'warn');
+    } catch (err) {
+      el.innerHTML = alertHtml(err.message, 'danger');
+    }
+  }
+
+  async function officialResolve() {
+    const el = $('off-res-result');
+    el.innerHTML = '';
+    try {
+      const res = await apiRequest('/api/official/update', {
+        method: 'POST',
+        body: {
+          official_ticket_id: $('off-res-id').value.trim(),
+          status: 'Resolved',
+          remarks: $('off-res-remarks').value.trim()
+        }
+      });
+      el.innerHTML = alertHtml(`✅ Case OFF-${res.official_ticket_id} marked Resolved (${res.synced_citizen_tickets} receipt(s) synced). Citizens can now leave feedback.`, 'success');
+      $('off-res-remarks').value = '';
+      await renderOfficialDash();
+      await renderOverview();
+      toast(`Case OFF-${res.official_ticket_id} resolved!`);
+    } catch (err) {
+      el.innerHTML = alertHtml(err.message, 'danger');
+    }
+  }
+
+  /* ── BOOTSTRAP & CSP-SAFE EVENT BINDING ── */
+  function bindEvents() {
+    document.querySelectorAll('.tab-btn[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
+    });
+    $('hero-btn-citizen').addEventListener('click', () => switchTab('citizen'));
+    $('hero-btn-official').addEventListener('click', () => switchTab('official'));
+
+    $('btn-show-cit-login').addEventListener('click', showCitLogin);
+    $('btn-show-cit-register').addEventListener('click', showCitRegister);
+    $('btn-cit-login').addEventListener('click', citizenLogin);
+    $('btn-cit-login-back').addEventListener('click', showCitAuthMode);
+    $('btn-cit-register').addEventListener('click', citizenRegister);
+    $('btn-cit-reg-back').addEventListener('click', showCitAuthMode);
+    $('btn-cit-logout').addEventListener('click', citizenLogout);
+    $('cit-phone').addEventListener('keydown', (e) => { if (e.key === 'Enter') citizenLogin(); });
+    $('reg-phone').addEventListener('keydown', (e) => { if (e.key === 'Enter') citizenRegister(); });
+
+    $('btn-cit-submit').addEventListener('click', citizenSubmit);
+    $('grv-severity').addEventListener('change', updateCitPriorityPreview);
+    $('grv-affected').addEventListener('input', updateCitPriorityPreview);
+    $('grv-recurrence').addEventListener('input', updateCitPriorityPreview);
+    updateCitPriorityPreview();
+    $('btn-cit-track').addEventListener('click', citizenTrack);
+    $('track-id').addEventListener('keydown', (e) => { if (e.key === 'Enter') citizenTrack(); });
+    $('btn-cit-reopen').addEventListener('click', citizenReopen);
+    $('reopen-id').addEventListener('keydown', (e) => { if (e.key === 'Enter') citizenReopen(); });
+
+    $('my-grievances-tbody').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-rate-tid]');
+      if (btn) showFeedbackPanel(Number(btn.dataset.rateTid));
+    });
+    $('btn-fb-submit').addEventListener('click', submitFeedback);
+    $('btn-fb-cancel').addEventListener('click', () => $('feedback-panel').classList.add('is-hidden'));
+
+    $('off-login-btn').addEventListener('click', officialLogin);
+    $('off-pass').addEventListener('keydown', (e) => { if (e.key === 'Enter') officialLogin(); });
+    $('btn-off-logout').addEventListener('click', officialLogout);
+    $('off-pq-display').addEventListener('click', (e) => {
+      const item = e.target.closest('.pq-item[data-case-id]');
+      if (item) selectOfficialCase(Number(item.dataset.caseId));
+    });
+    $('btn-off-view').addEventListener('click', officialViewDetails);
+    $('off-view-id').addEventListener('keydown', (e) => { if (e.key === 'Enter') officialViewDetails(); });
+    $('btn-off-escalate').addEventListener('click', officialEscalate);
+    $('off-esc-id').addEventListener('keydown', (e) => { if (e.key === 'Enter') officialEscalate(); });
+    $('btn-off-update').addEventListener('click', officialUpdateStatus);
+    $('btn-off-resolve').addEventListener('click', officialResolve);
+  }
+
+  async function init() {
+    bindEvents();
+    await renderOverview();
+    if (window.location.protocol === 'file:') {
+      updatePortalAuthViews();
+      return;
+    }
+    try {
+      const sess = await apiRequest('/api/session', { method: 'GET' });
+      if (sess.authenticated && sess.user) {
+        currentSession = sess.user;
+        updatePortalAuthViews();
+        if (currentSession.role === 'citizen') {
+          await renderMyGrievances();
+        } else if (currentSession.role === 'official') {
+          await renderOfficialDash();
+        }
+      } else {
+        updatePortalAuthViews();
+      }
+    } catch (_e) {
+      updatePortalAuthViews();
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+})();

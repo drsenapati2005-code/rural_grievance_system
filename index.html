@@ -20,7 +20,7 @@
       </div>
       <div class="badges">
         <span class="hbadge">🌱 Gram Swaraj Portal</span>
-        <span class="hbadge">🗺 Block Road Network</span>
+        <span class="hbadge">⚡ Priority Redressal</span>
         <span class="hbadge">🏛 Panchayat Kendra</span>
       </div>
     </div>
@@ -29,7 +29,6 @@
       <div class="tab-btn active"  data-tab="overview" onclick="switchTab('overview')">📊 Overview</div>
       <div class="tab-btn"         data-tab="citizen"  onclick="switchTab('citizen')">👤 Citizen</div>
       <div class="tab-btn"         data-tab="official" onclick="switchTab('official')">🔧 Field Officer</div>
-      <div class="tab-btn"         data-tab="graph"    onclick="switchTab('graph')">🗺 Road Network</div>
     </nav>
   </div>
 </header>
@@ -49,7 +48,7 @@
       </p>
       <div class="village-hero-actions">
         <button class="btn btn-primary btn-sm" onclick="switchTab('citizen')">📝 Citizen Portal &amp; Filing</button>
-        <button class="btn btn-ghost btn-sm" onclick="switchTab('graph')">🗺 Explore Village Road Map</button>
+        <button class="btn btn-ghost btn-sm" onclick="switchTab('official')">🔧 Field Officer Triage</button>
       </div>
     </div>
     <div class="village-hero-art" aria-hidden="true">
@@ -109,23 +108,6 @@
       </div>
     </div>
   </div>
-
-  <div class="section-head">📂 Grievance Register</div>
-  <div class="toolbar-row">
-    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-      <div class="filter-row" id="ledger-filters"></div>
-      <span id="overview-ledger-count" class="hbadge"></span>
-    </div>
-    <div class="search-box">
-      <input id="overview-search" type="search" placeholder="Search ticket #, citizen, village, or department…" oninput="renderOverview()"/>
-    </div>
-  </div>
-  <div class="tbl-wrap">
-    <table>
-      <thead><tr><th>#ID</th><th>Citizen</th><th>Village</th><th>Department</th><th>Priority</th><th>Days</th><th>Hazard</th><th>Status</th><th>Submitted</th></tr></thead>
-      <tbody id="ledger-tbody"></tbody>
-    </table>
-  </div>
 </div>
 
 <!-- ═══════════════════════════════════════════════════════════════════════════
@@ -138,7 +120,7 @@
     <div class="auth-title">👤 Citizen Portal</div>
     <div class="card">
       <div id="cit-auth-mode">
-        <p style="color:var(--muted);margin-bottom:16px;">Login with your Aadhaar &amp; Phone, or register as a new citizen.</p>
+        <p style="color:var(--muted);margin-bottom:16px;">Login with your Citizen ID / Aadhaar &amp; Phone, or register as a new citizen.</p>
         <div class="btn-row" style="margin-top:0;">
           <button class="btn btn-primary" onclick="showCitLogin()">🔑 Login</button>
           <button class="btn btn-ghost"   onclick="showCitRegister()">📝 Register</button>
@@ -148,7 +130,7 @@
       <div id="cit-login-form" style="display:none;animation:fadeInSoft .22s var(--ease);">
         <div class="card-title">Citizen Sign In</div>
         <div class="form-grid">
-          <div class="fg"><label>Aadhaar Number</label><input id="cit-aadhaar" placeholder="e.g. 1234-5678-9101"/></div>
+          <div class="fg"><label>Citizen ID or Aadhaar</label><input id="cit-aadhaar" placeholder="e.g. 1 or 1234-5678-9101"/></div>
           <div class="fg"><label>Phone Number</label><input id="cit-phone" placeholder="10-digit" onkeydown="if(event.key==='Enter')citizenLogin()"/></div>
         </div>
         <div class="btn-row" style="margin-top:8px;">
@@ -203,13 +185,22 @@
           </div>
         </div>
         <div class="form-grid">
-          <div class="fg"><label>Life-Safety Hazard?</label>
-            <select id="grv-hazard">
-              <option value="0">No — Standard Service Request</option>
-              <option value="1">Yes — Life-Safety Emergency (High Priority)</option>
+          <div class="fg"><label>Severity (40%)</label>
+            <select id="grv-severity" onchange="updateCitPriorityPreview()">
+              <option value="25">Low (25)</option>
+              <option value="50" selected>Medium (50)</option>
+              <option value="75">High (75)</option>
+              <option value="100">Critical (100)</option>
             </select>
           </div>
+          <div class="fg"><label>Affected People (30% · 1,000 = 100)</label>
+            <input id="grv-affected" type="number" min="1" max="100000" value="150" oninput="updateCitPriorityPreview()"/>
+          </div>
+          <div class="fg"><label>Recurrence Count (15% · 4 = 100)</label>
+            <input id="grv-recurrence" type="number" min="1" max="100" value="1" oninput="updateCitPriorityPreview()"/>
+          </div>
         </div>
+        <div id="grv-score-preview" class="hbadge" style="margin-bottom:10px;">Weighted Priority Score: 28% (Waiting 0d = 0)</div>
         <div class="btn-row">
           <button class="btn btn-primary" onclick="citizenSubmit()">📤 Submit Grievance</button>
         </div>
@@ -220,7 +211,7 @@
       <div style="display:flex;flex-direction:column;gap:16px;">
         <div class="card">
           <div class="card-title">🔍 Track Complaint Status</div>
-          <div class="fg"><label>Ticket Number</label><input id="track-id" type="number" placeholder="Enter your ticket number" onkeydown="if(event.key==='Enter')citizenTrack()"/></div>
+          <div class="fg"><label>Citizen Ticket Number</label><input id="track-id" type="text" placeholder="e.g. CT-1001 or 1001" onkeydown="if(event.key==='Enter')citizenTrack()"/></div>
           <div class="btn-row" style="margin-top:10px;">
             <button class="btn btn-primary btn-sm" onclick="citizenTrack()">🔎 Search</button>
           </div>
@@ -229,7 +220,7 @@
 
         <div class="card">
           <div class="card-title">🔄 Reopen Resolved Complaint</div>
-          <div class="fg"><label>Ticket Number</label><input id="reopen-id" type="number" placeholder="Enter resolved ticket number" onkeydown="if(event.key==='Enter')citizenReopen()"/></div>
+          <div class="fg"><label>Citizen Ticket Number</label><input id="reopen-id" type="text" placeholder="e.g. CT-1006 or 1006" onkeydown="if(event.key==='Enter')citizenReopen()"/></div>
           <div class="btn-row" style="margin-top:10px;">
             <button class="btn btn-warn btn-sm" onclick="citizenReopen()">🔄 Reopen</button>
           </div>
@@ -242,7 +233,7 @@
     <div class="section-head">📋 My Submitted Grievances</div>
     <div class="tbl-wrap">
       <table>
-        <thead><tr><th>#ID</th><th>Village</th><th>Department</th><th>Priority</th><th>Days</th><th>Status</th><th>Citizen Feedback</th></tr></thead>
+        <thead><tr><th>#ID / Case</th><th>Village</th><th>Department</th><th>Priority</th><th>Days</th><th>Status</th><th>Citizen Feedback</th></tr></thead>
         <tbody id="my-grievances-tbody"></tbody>
       </table>
     </div>
@@ -311,16 +302,16 @@
       </div>
       <div style="display:flex;flex-direction:column;gap:16px;">
         <div class="card">
-          <div class="card-title">🔎 Lookup Ticket Details</div>
-          <div class="fg"><label>Ticket Number</label><input id="off-view-id" type="number" placeholder="Enter ticket number" onkeydown="if(event.key==='Enter')officialViewDetails()"/></div>
+          <div class="card-title">🔎 Lookup Case / Ticket Details</div>
+          <div class="fg"><label>Official Case or Citizen Ticket</label><input id="off-view-id" type="text" placeholder="e.g. OFF-502 or CT-1002" onkeydown="if(event.key==='Enter')officialViewDetails()"/></div>
           <div class="btn-row" style="margin-top:10px;">
             <button class="btn btn-primary btn-sm" onclick="officialViewDetails()">View</button>
           </div>
           <div id="off-detail-result" style="margin-top:10px;"></div>
         </div>
         <div class="card">
-          <div class="card-title">🚨 Escalate Urgent Ticket</div>
-          <div class="fg"><label>Ticket Number</label><input id="off-esc-id" type="number" placeholder="Enter ticket number to escalate" onkeydown="if(event.key==='Enter')officialEscalate()"/></div>
+          <div class="card-title">🚨 Escalate Urgent Case</div>
+          <div class="fg"><label>Official Case ID</label><input id="off-esc-id" type="text" placeholder="e.g. OFF-502 or 502" onkeydown="if(event.key==='Enter')officialEscalate()"/></div>
           <div class="btn-row" style="margin-top:10px;">
             <button class="btn btn-danger btn-sm" onclick="officialEscalate()">🚨 Escalate</button>
           </div>
@@ -333,7 +324,7 @@
       <div class="card">
         <div class="card-title">✏ Update Case Status &amp; Field Notes</div>
         <div class="form-grid">
-          <div class="fg"><label>Ticket Number</label><input id="off-upd-id" type="number" placeholder="Enter ticket number"/></div>
+          <div class="fg"><label>Official Case ID</label><input id="off-upd-id" type="text" placeholder="e.g. OFF-502 or 502"/></div>
           <div class="fg"><label>New Status</label>
             <select id="off-upd-status">
               <option value="In Progress">In Progress</option>
@@ -355,7 +346,7 @@
       <div class="card">
         <div class="card-title">✅ Close &amp; Resolve Complaint</div>
         <div class="form-grid">
-          <div class="fg"><label>Ticket Number</label><input id="off-res-id" type="number" placeholder="Enter ticket number to resolve"/></div>
+          <div class="fg"><label>Official Case ID</label><input id="off-res-id" type="text" placeholder="e.g. OFF-502 or 502"/></div>
         </div>
         <div class="form-grid">
           <div class="fg"><label>Resolution Remarks</label>
@@ -372,7 +363,7 @@
     <div class="section-head">🗂 Resolved Case Archive (Your Department)</div>
     <div class="tbl-wrap">
       <table>
-        <thead><tr><th>#ID</th><th>Village</th><th>Department</th><th>Resolved At</th><th>Rating</th><th>Remarks</th></tr></thead>
+        <thead><tr><th>#ID / Case</th><th>Village</th><th>Department</th><th>Resolved At</th><th>Rating</th><th>Remarks</th></tr></thead>
         <tbody id="off-archive-tbody"></tbody>
       </table>
     </div>
@@ -413,6 +404,9 @@
     </div>
 
     <nav class="adm-subnav" aria-label="Admin Section Navigation">
+      <a href="#adm-sec-ledger">📋 Grievance Register</a>
+      <a href="#adm-sec-databases">💾 .txt Databases</a>
+      <a href="#adm-sec-masterlog">🪵 Master Log</a>
       <a href="#adm-sec-officers">👥 Officers</a>
       <a href="#adm-sec-citizens">👤 Citizens</a>
       <a href="#adm-sec-assign">📂 Assignments</a>
@@ -420,8 +414,68 @@
       <a href="#adm-sec-analytics">📊 Analytics</a>
       <a href="#adm-sec-audit">📜 Audit Trail</a>
       <a href="#adm-sec-queues">🗂 Live Queues</a>
-      <a href="#adm-sec-ledger">📋 Master Ledger</a>
     </nav>
+
+    <!-- Full Grievance Register (Moved from Overview to Admin Portal) -->
+    <div id="adm-sec-ledger" class="section-head">📋 Grievance Register &amp; Master Ledger</div>
+    <div class="card" style="margin-bottom:20px;">
+      <div class="toolbar-row" style="margin-bottom:10px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="filter-row" id="ledger-filters"></div>
+          <span id="adm-ledger-count" class="hbadge"></span>
+          <span id="adm-folder-sync-note" class="hbadge"></span>
+        </div>
+        <div class="search-box">
+          <input id="adm-ledger-search" type="search" placeholder="Search ticket #, citizen, village, or dept…" oninput="renderMasterLedger()"/>
+        </div>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>#ID</th><th>Citizen</th><th>Village</th><th>Department</th><th>Priority</th><th>Days</th><th>Hazard</th><th>Status</th><th>Submitted</th><th>Description</th><th>Rating</th></tr></thead>
+          <tbody id="adm-master-ledger-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Linked .txt Databases & Admin Security Hub -->
+    <div id="adm-sec-databases" class="section-head">💾 Linked .txt Databases &amp; Admin Files</div>
+    <div class="card" style="margin-bottom:20px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+        <p style="color:var(--muted);font-size:.82rem;margin:0;">
+          Live integration with all local .txt databases (citizens, field officials, grievances, audit history, append-only master ledger) and CLI hardware binding status.
+        </p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button class="btn btn-primary btn-sm" onclick="connectTxtFolder()">📂 Link Local .txt Folder</button>
+          <button class="btn btn-ghost btn-sm" onclick="openTxtImportPicker()">📁 Import .txt Files</button>
+          <button class="btn btn-success btn-sm" onclick="syncStateFromFolder(true)">🔄 Reload All .txt</button>
+        </div>
+      </div>
+      <div id="adm-txt-files-grid" class="db-grid"></div>
+      <div id="adm-txt-preview-wrap" class="txt-preview-box" style="display:none;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <strong id="adm-txt-preview-title" style="font-size:.84rem;color:var(--accent2);"></strong>
+          <button class="btn btn-ghost btn-sm" onclick="document.getElementById('adm-txt-preview-wrap').style.display='none'">✕ Close Preview</button>
+        </div>
+        <pre id="adm-txt-preview" class="txt-preview-pre"></pre>
+      </div>
+    </div>
+
+    <!-- Append-Only Master Record Log (panchayat_records.txt) -->
+    <div id="adm-sec-masterlog" class="section-head">🪵 Master Append-Only Ledger (panchayat_records.txt)</div>
+    <div class="card" style="margin-bottom:20px;">
+      <div class="toolbar-row" style="margin-bottom:10px;">
+        <span id="adm-masterlog-count" class="hbadge"></span>
+        <div class="search-box">
+          <input id="adm-masterlog-search" type="search" placeholder="Filter by actor, event type, source, #ID, or details…" oninput="renderAdminMasterLog()"/>
+        </div>
+      </div>
+      <div class="tbl-wrap" style="max-height:360px;overflow-y:auto;">
+        <table>
+          <thead><tr><th>Timestamp</th><th>Source</th><th>Record Type</th><th>Ref #</th><th>Actor</th><th>Details</th></tr></thead>
+          <tbody id="adm-masterlog-tbody"></tbody>
+        </table>
+      </div>
+    </div>
 
     <!-- Field officer accounts -->
     <div id="adm-sec-officers" class="section-head">👥 Field Officer Roster Management</div>
@@ -578,168 +632,12 @@
       </div>
     </div>
 
-    <!-- Master grievance & folder ledger summary -->
-    <div id="adm-sec-ledger" class="section-head">📋 Master Grievance Ledger</div>
-    <div class="card">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
-        <p style="color:var(--muted);font-size:.82rem;margin:0;">
-          Consolidated register of all active and resolved service requests persisted chronologically to the local folder archive.
-        </p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <span id="adm-ledger-count" class="hbadge"></span>
-          <span id="adm-folder-sync-note" class="hbadge"></span>
-        </div>
-      </div>
-      <div class="tbl-wrap">
-        <table>
-          <thead><tr><th>#ID</th><th>Citizen</th><th>Village</th><th>Department</th><th>Priority</th><th>Status</th><th>Days</th><th>Description</th><th>Rating</th></tr></thead>
-          <tbody id="adm-master-ledger-tbody"></tbody>
-        </table>
-      </div>
-    </div>
-
-  </div>
-</div>
-
-<!-- ═══════════════════════════════════════════════════════════════════════════
-     PANEL 5 — ROAD NETWORK & FIELD DISPATCH LOGISTICS
-═══════════════════════════════════════════════════════════════════════════ -->
-<div id="panel-graph" class="panel">
-  <section class="village-hero" style="margin-bottom:18px;padding:16px 22px;">
-    <div class="village-hero-text">
-      <div class="village-hero-eyebrow">🚐 Block Road &amp; Field Dispatch Command</div>
-      <h2 class="village-hero-title" style="font-size:1.22rem;">Rural Road Logistics, Disruption Detours &amp; Urgent Dispatch Planner</h2>
-      <p class="village-hero-sub" style="font-size:.82rem;">
-        Plan fastest technician dispatch routes directly to active grievances, simulate monsoon/culvert road closures, compute multi-village inspection tours, and monitor corridor distances across all 6 Panchayat nodes.
-      </p>
-    </div>
-    <div id="road-kpi-strip" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;"></div>
-  </section>
-
-  <!-- Live Interactive Map + Urgent Ticket Dispatch & Village Inspector -->
-  <div class="grid-main-side">
-    <div class="card">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
-        <div class="card-title" style="margin:0;">🗺 Interactive Gram Panchayat Road Map</div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <span style="font-size:.71rem;color:var(--muted);">Click a village to inspect · Click a road label to toggle closure</span>
-          <button class="btn btn-ghost btn-sm" onclick="resetRoadClosures()">↺ Restore All Roads</button>
-        </div>
-      </div>
-      <div class="road-map-box">
-        <svg id="road-svg-map" viewBox="0 0 680 370" role="img" aria-label="Interactive Rural Road Network Map"></svg>
-      </div>
-      <div class="road-legend">
-        <span><i class="leg-dot" style="background:#1e5f43"></i> Block Hub / Clear</span>
-        <span><i class="leg-dot" style="background:#d97706"></i> Pending Backlog</span>
-        <span><i class="leg-dot" style="background:#dc2626"></i> Escalated / Blocked Road</span>
-        <span><i class="leg-line" style="background:#d97706"></i> Active Dispatch Route</span>
-      </div>
-    </div>
-
-    <div style="display:flex;flex-direction:column;gap:16px;">
-      <!-- Dispatch directly to an open ticket -->
-      <div class="card">
-        <div class="card-title">🚨 Dispatch Van to Active Grievance</div>
-        <div class="fg" style="margin-bottom:10px;">
-          <label>Select Urgent / Active Service Request</label>
-          <select id="dispatch-ticket-sel" onchange="previewTicketDispatch()"></select>
-        </div>
-        <div class="form-grid" style="margin-bottom:10px;">
-          <div class="fg"><label>Dispatch Origin</label>
-            <select id="dispatch-origin-sel"></select>
-          </div>
-          <div class="fg"><label>Vehicle Speed Profile</label>
-            <select id="dispatch-speed-sel">
-              <option value="28">Utility Van (28 km/h rural avg)</option>
-              <option value="36">Emergency / Lineman Jeep (36 km/h)</option>
-              <option value="20">Heavy Repair Tractor (20 km/h)</option>
-            </select>
-          </div>
-        </div>
-        <div class="btn-row" style="margin-top:0;">
-          <button class="btn btn-primary btn-sm" onclick="dispatchToTicket()">🚑 Route &amp; Highlight on Map</button>
-        </div>
-        <div id="dispatch-ticket-result" style="margin-top:12px;"></div>
-      </div>
-
-      <!-- Village Node Dossier -->
-      <div class="card">
-        <div class="card-title">📍 Selected Location Field Dossier</div>
-        <div id="village-dossier"></div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Point-to-Point Route + Road Disruption Controls -->
-  <div class="grid-2">
-    <div class="card">
-      <div class="card-title">🧭 Point-to-Point Route &amp; Travel Estimator</div>
-      <div class="form-grid">
-        <div class="fg"><label>Origin Hub / Village</label>
-          <select id="dijk-src"></select>
-        </div>
-        <div class="fg"><label>Destination Village</label>
-          <select id="dijk-dst"></select>
-        </div>
-      </div>
-      <div class="btn-row">
-        <button class="btn btn-primary" onclick="runDijkstra()">▶ Calculate Shortest Route</button>
-      </div>
-      <div id="dijk-result" style="margin-top:14px;"></div>
-    </div>
-
-    <div class="card">
-      <div class="card-title">🚧 Road Closure &amp; Monsoon Detour Simulator</div>
-      <p style="color:var(--muted);font-size:.79rem;margin-bottom:10px;">
-        Toggle damaged or waterlogged corridors below (or click roads on the map) to test detour routing and village cutoff risk:
-      </p>
-      <div id="road-closure-list" class="road-closure-grid"></div>
-      <div id="road-closure-summary" style="margin-top:10px;"></div>
-    </div>
-  </div>
-
-  <!-- Multi-Stop Field Tour + Flood/Connectivity Diagnostics -->
-  <div class="grid-2">
-    <div class="card">
-      <div class="card-title">🚐 Multi-Village Inspection Tour Planner</div>
-      <p style="color:var(--muted);font-size:.79rem;margin-bottom:10px;">
-        Select target villages for today's block inspection sweep from Block HQ:
-      </p>
-      <div id="tour-village-checks" class="filter-row" style="margin-bottom:12px;"></div>
-      <div class="btn-row" style="margin-top:0;">
-        <button class="btn btn-success btn-sm" onclick="runMultiStopTour()">▶ Plan Optimal Field Tour</button>
-        <button class="btn btn-warn btn-sm" onclick="selectUrgentTourVillages()">⚠ Auto-Pick Urgent Villages</button>
-      </div>
-      <div id="tour-result" style="margin-top:12px;"></div>
-    </div>
-
-    <div class="card">
-      <div class="card-title">🔄 Village Road Access &amp; Emergency Reachability</div>
-      <div class="form-grid">
-        <div class="fg"><label>Starting Hub / Depot</label>
-          <select id="bfs-src"></select>
-        </div>
-      </div>
-      <div class="btn-row">
-        <button class="btn btn-success" onclick="runBFS()">▶ Check Cutoff / Reachability</button>
-        <button class="btn btn-purple"  onclick="runDFS()">▶ Sequential Sweep Order</button>
-      </div>
-      <div id="bfs-result" style="margin-top:14px;"></div>
-    </div>
-  </div>
-
-  <!-- Live Matrix Reference -->
-  <div class="ds-block" style="max-height:none;">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
-      <div class="ds-tag" style="margin:0;">📏 Inter-Village Road Distance Matrix (km) — Live Reflecting Active Closures</div>
-      <span style="font-size:.73rem;color:var(--muted);">"✕" indicates temporarily closed road · "—" indicates no direct link</span>
-    </div>
-    <div class="graph-wrap" id="adj-matrix"></div>
   </div>
 </div>
 
 </main>
+
+<input id="txt-files-input" type="file" multiple accept=".txt,.key" style="display:none;" onchange="handleManualTxtImport(event)"/>
 
 <!-- ═══════════════════════════ TOAST ═══════════════════════════ -->
 <div id="toast"></div>

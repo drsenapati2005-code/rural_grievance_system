@@ -299,6 +299,7 @@ tbody tr:hover td{background:rgba(217,119,6,.05);}
   font-size:.74rem;font-weight:800;
 }
 .p10{background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;}
+.p7 {background:#fef3c7;color:#92400e;border:1px solid #fcd34d;}
 .p5 {background:#e0f2fe;color:#075985;border:1px solid #bae6fd;}
 
 .village-chip{
@@ -337,7 +338,7 @@ textarea{resize:vertical;min-height:78px;}
   display:flex;align-items:center;justify-content:space-between;
   gap:12px;flex-wrap:wrap;margin-bottom:14px;
 }
-.search-box{position:relative;min-width:240px;flex:0 1 330px;}
+.search-box{position:relative;min-width:290px;flex:1 1 320px;max-width:440px;}
 .search-box input{padding-left:34px;border-radius:99px;font-size:.82rem;background:var(--surface);}
 .search-box::before{
   content:'🔍';position:absolute;left:12px;top:50%;transform:translateY(-50%);
@@ -455,81 +456,6 @@ textarea{resize:vertical;min-height:78px;}
 }
 #adm-history{max-height:360px;overflow-y:auto;}
 
-/* ═══════════════════════════ ROAD NETWORK MATRIX & PATHS ═══════════════════════════ */
-.graph-wrap{overflow-x:auto;}
-.g-table{width:100%;border-collapse:collapse;min-width:520px;}
-.g-table thead th{
-  position:static;padding:10px 10px;text-align:center;
-  color:var(--muted2);font-size:.73rem;
-}
-.g-table thead th:first-child{text-align:left;padding-left:14px;width:155px;}
-.g-table tbody td{padding:9px 10px;text-align:center;}
-.g-table tbody td:first-child{
-  text-align:left;padding-left:14px;font-weight:600;
-  color:var(--muted2);white-space:nowrap;
-}
-.g-cell{
-  display:inline-flex;align-items:center;justify-content:center;
-  width:54px;height:36px;border-radius:7px;
-  font-size:.78rem;font-weight:700;
-  transition:transform .15s var(--ease);
-}
-.g-cell:hover{transform:scale(1.06);}
-.g-road{background:#dcfce7;color:#166534;border:1px solid #86efac;}
-.g-none{background:var(--surface2);color:var(--muted);border:1px solid var(--border);}
-.g-diag{background:#fef3c7;color:#92400e;border:1px solid #fcd34d;}
-.g-blocked{background:#fee2e2;color:#991b1b;border:1px solid #f87171;text-decoration:line-through;}
-
-.road-map-box{
-  background:linear-gradient(160deg,#f9f5eb 0%,#eef6ee 55%,#f6efe0 100%);
-  border:1px solid var(--border2);border-radius:var(--radius-lg);
-  padding:8px;overflow:hidden;
-}
-#road-svg-map{width:100%;height:auto;display:block;min-height:290px;user-select:none;}
-.road-edge{stroke:#94a382;stroke-width:4;stroke-linecap:round;cursor:pointer;transition:stroke .2s ease,stroke-width .2s ease;}
-.road-edge:hover{stroke:#2d6a4f;stroke-width:6;}
-.road-edge.edge-active{stroke:#d97706;stroke-width:6.5;stroke-dasharray:10 5;animation:dashFlow 1.2s linear infinite;}
-.road-edge.edge-blocked{stroke:#dc2626;stroke-width:3.5;stroke-dasharray:5 5;opacity:.72;}
-@keyframes dashFlow{to{stroke-dashoffset:-30;}}
-.road-pill{cursor:pointer;transition:transform .15s ease;}
-.road-pill:hover{opacity:.88;}
-.map-node{cursor:pointer;transition:transform .18s var(--ease);}
-.map-node:hover circle.node-core{filter:brightness(1.08);}
-.road-legend{
-  display:flex;gap:14px;flex-wrap:wrap;margin-top:10px;
-  font-size:.73rem;color:var(--muted2);align-items:center;
-}
-.road-legend span{display:inline-flex;align-items:center;gap:6px;}
-.leg-dot{display:inline-block;width:10px;height:10px;border-radius:50%;}
-.leg-line{display:inline-block;width:18px;height:4px;border-radius:2px;}
-
-.road-closure-grid{
-  display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:8px;
-}
-.closure-toggle{
-  display:flex;align-items:center;justify-content:space-between;gap:8px;
-  padding:7px 11px;border-radius:9px;font-size:.76rem;font-weight:600;
-  background:var(--surface2);border:1px solid var(--border2);cursor:pointer;
-  transition:all .16s var(--ease);user-select:none;
-}
-.closure-toggle:hover{border-color:var(--accent);}
-.closure-toggle.is-blocked{background:#fef2f2;border-color:#f87171;color:#991b1b;}
-
-.tour-step-list{display:flex;flex-direction:column;gap:6px;margin-top:10px;}
-.tour-step{
-  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
-  padding:7px 11px;border-radius:8px;background:var(--surface);border:1px solid var(--border);
-  font-size:.78rem;
-}
-
-.path-chain{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:8px;}
-.path-node{
-  background:linear-gradient(135deg,#2d6a4f,#1b4332);color:#fff;
-  padding:5px 12px;border-radius:99px;font-size:.78rem;font-weight:600;
-  box-shadow:0 2px 8px rgba(27,67,50,.22);
-}
-.path-sep{color:var(--muted2);font-weight:700;}
-
 /* ═══════════════════════════ SMOOTH TOAST NOTIFICATION ═══════════════════════════ */
 #toast{
   position:fixed;bottom:24px;right:24px;padding:12px 18px;
@@ -571,6 +497,29 @@ textarea{resize:vertical;min-height:78px;}
   background:linear-gradient(135deg,#2d6a4f,#1b4332);
   color:#fff;border-color:var(--accent2);
   box-shadow:0 3px 10px rgba(27,67,50,.22);
+}
+
+/* ═══════════════════════════ ADMIN DATABASE INSPECTOR ═══════════════════════════ */
+.db-grid{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(265px,1fr));gap:12px;
+  margin-bottom:14px;
+}
+.db-card{
+  background:var(--surface);border:1px solid var(--border2);
+  border-radius:var(--radius);padding:13px 15px;box-shadow:var(--shadow-sm);
+  display:flex;flex-direction:column;gap:6px;
+}
+.db-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;}
+.db-card-file{font-family:var(--mono);font-size:.82rem;font-weight:700;color:var(--accent2);}
+.db-card-meta{font-size:.76rem;color:var(--muted);}
+.txt-preview-box{
+  margin-top:12px;padding:14px;border-radius:var(--radius);
+  background:#faf6ee;border:1px solid var(--border2);
+}
+.txt-preview-pre{
+  font-family:var(--mono);font-size:.75rem;line-height:1.5;color:var(--text);
+  max-height:280px;overflow:auto;white-space:pre;margin-top:8px;
+  padding:10px;background:var(--surface);border:1px solid var(--border);border-radius:6px;
 }
 
 /* ═══════════════════════════ RESPONSIVE BREAKPOINTS ═══════════════════════════ */

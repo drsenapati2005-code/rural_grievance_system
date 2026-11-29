@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Rural Public Service Request &amp; Grievance Management System</title>
+<link rel="stylesheet" href="public_styles.css"/>
+</head>
+<body>
+
+<!-- ═══════════════════════════════ TOP STICKY SHELL ═══════════════════════════════ -->
+<header class="top-shell">
+  <div class="heritage-ribbon"></div>
+  <div class="top-inner">
+    <div class="app-header">
+      <div class="logo">🌾</div>
+      <div>
+        <h1>Rural Public Service Request &amp; Grievance Management System</h1>
+        <p>Gram Panchayat Seva &amp; Citizen Grievance Kendra</p>
+      </div>
+      <div class="badges">
+        <span class="hbadge">🌱 Gram Swaraj Portal</span>
+        <span class="hbadge">⚡ Priority Redressal</span>
+        <span class="hbadge">🏛 Panchayat Kendra</span>
+      </div>
+    </div>
+
+    <nav class="tab-bar" aria-label="Portal Navigation">
+      <div class="tab-btn active" data-tab="overview">📊 Overview</div>
+      <div class="tab-btn"        data-tab="citizen">👤 Citizen</div>
+      <div class="tab-btn"        data-tab="official">🔧 Field Officer</div>
+    </nav>
+  </div>
+</header>
+
+<main class="main-shell">
+
+<!-- ═══════════════════════════════════════════════════════════════════════════
+     PANEL 1 — OVERVIEW DASHBOARD
+═══════════════════════════════════════════════════════════════════════════ -->
+<div id="panel-overview" class="panel active">
+  <section class="village-hero" aria-label="Gram Panchayat Welcome Banner">
+    <div class="village-hero-text">
+      <div class="village-hero-eyebrow">🌾 Gram Panchayat Public Service Desk</div>
+      <h2 class="village-hero-title">Empowering Rural Communities with Transparent Redressal</h2>
+      <p class="village-hero-sub">
+        Lodge drinking water, electricity, road, sanitation, or welfare service requests directly with block field officers and monitor resolution across Rampur, Sitapur, Gopalpur, Krishnapur, and Balipur.
+      </p>
+      <div class="village-hero-actions">
+        <button type="button" class="btn btn-primary btn-sm" id="hero-btn-citizen">📝 Citizen Portal &amp; Filing</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="hero-btn-official">🔧 Field Officer Triage</button>
+      </div>
+    </div>
+    <div class="village-hero-art" aria-hidden="true">
+      <svg width="240" height="118" viewBox="0 0 240 118" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <circle cx="186" cy="30" r="18" fill="#FDE68A"/>
+        <circle cx="186" cy="30" r="11" fill="#F59E0B" fill-opacity="0.85"/>
+        <path d="M0 90C38 66 86 68 134 86C174 100 212 88 240 76V118H0V90Z" fill="#D1FAE5"/>
+        <path d="M0 98C52 78 102 88 158 98C194 104 220 96 240 90V118H0V98Z" fill="#A7F3D0"/>
+        <path d="M18 118C70 96 146 98 240 112V118H18Z" fill="#2D6A4F" fill-opacity="0.22"/>
+        <!-- Trees -->
+        <rect x="33" y="64" width="5" height="24" rx="2" fill="#78350F"/>
+        <circle cx="35.5" cy="56" r="14" fill="#2D6A4F"/>
+        <circle cx="27" cy="61" r="9" fill="#15803D"/>
+        <circle cx="44" cy="61" r="9" fill="#15803D"/>
+        <rect x="206" y="68" width="4" height="20" rx="2" fill="#78350F"/>
+        <circle cx="208" cy="61" r="11" fill="#1B4332"/>
+        <!-- Panchayat Hall / Village Cottages -->
+        <rect x="86" y="64" width="54" height="30" rx="2" fill="#FFFDF8" stroke="#785834" stroke-width="1.5"/>
+        <path d="M78 66L113 44L148 66H78Z" fill="#C2410C"/>
+        <rect x="107" y="75" width="12" height="19" rx="1.5" fill="#92400E"/>
+        <rect x="93" y="73" width="8" height="8" rx="1" fill="#FEF3C7" stroke="#92400E" stroke-width="1"/>
+        <rect x="125" y="73" width="8" height="8" rx="1" fill="#FEF3C7" stroke="#92400E" stroke-width="1"/>
+        <!-- Flag mast -->
+        <line x1="113" y1="30" x2="113" y2="44" stroke="#78350F" stroke-width="1.5"/>
+        <rect x="113" y="30" width="11" height="3" fill="#EA580C"/>
+        <rect x="113" y="33" width="11" height="2.5" fill="#FFFFFF"/>
+        <rect x="113" y="35.5" width="11" height="2.5" fill="#15803D"/>
+        <!-- Village Cottage 2 -->
+        <rect x="150" y="74" width="32" height="20" rx="2" fill="#FAF5EB" stroke="#785834" stroke-width="1.4"/>
+        <path d="M145 75L166 61L187 75H145Z" fill="#D97706"/>
+        <rect x="162" y="82" width="8" height="12" rx="1" fill="#78350F"/>
+        <!-- Soil road curve -->
+        <path d="M113 94C115 104 102 110 82 118H126C124 109 118 102 115 94H113Z" fill="#D6C29F"/>
+      </svg>
+    </div>
+  </section>
+
+  <div id="kpi-row" class="kpi-grid"></div>
+
+  <div class="grid-main-side">
+    <div>
+      <div class="section-head">📋 Department Workload Summary</div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Department</th><th>Total</th><th>Pending</th><th>In&nbsp;Progress</th><th>Escalated</th><th>Resolved</th><th>Avg ★</th></tr></thead>
+          <tbody id="dept-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+    <div>
+      <div class="section-head">🏘 Village-wise Active Cases</div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Village</th><th>Total</th><th>Active</th></tr></thead>
+          <tbody id="village-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════════════════
+     PANEL 2 — CITIZEN PORTAL
+═══════════════════════════════════════════════════════════════════════════ -->
+<div id="panel-citizen" class="panel">
+
+  <!-- AUTH -->
+  <div id="cit-auth" class="auth-box">
+    <div class="auth-title">👤 Citizen Portal</div>
+    <div class="card">
+      <div id="cit-auth-mode">
+        <p class="auth-intro">Login with your Citizen ID / Aadhaar &amp; Phone, or register as a new citizen.</p>
+        <div class="btn-row mt-0">
+          <button type="button" class="btn btn-primary" id="btn-show-cit-login">🔑 Login</button>
+          <button type="button" class="btn btn-ghost"   id="btn-show-cit-register">📝 Register</button>
+        </div>
+      </div>
+
+      <div id="cit-login-form" class="auth-fade is-hidden">
+        <div class="card-title">Citizen Sign In</div>
+        <div id="cit-login-alert"></div>
+        <div class="form-grid">
+          <div class="fg"><label>Citizen ID or Aadhaar</label><input id="cit-aadhaar" placeholder="e.g. 1 or 1234-5678-9101" maxlength="24"/></div>
+          <div class="fg"><label>Phone Number</label><input id="cit-phone" placeholder="10-digit" maxlength="16"/></div>
+        </div>
+        <div class="btn-row mt-8">
+          <button type="button" class="btn btn-primary" id="btn-cit-login">🔑 Login</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-cit-login-back">← Back</button>
+        </div>
+      </div>
+
+      <div id="cit-register-form" class="auth-fade is-hidden">
+        <div class="card-title">New Citizen Registration</div>
+        <div id="cit-reg-alert"></div>
+        <div class="form-grid">
+          <div class="fg"><label>Full Name</label><input id="reg-name" placeholder="Full name" maxlength="60"/></div>
+          <div class="fg"><label>Aadhaar Number</label><input id="reg-aadhaar" placeholder="XXXX-XXXX-XXXX" maxlength="16"/></div>
+        </div>
+        <div class="form-grid">
+          <div class="fg"><label>Phone Number</label><input id="reg-phone" placeholder="10-digit" maxlength="16"/></div>
+        </div>
+        <div class="btn-row mt-8">
+          <button type="button" class="btn btn-success" id="btn-cit-register">✅ Register</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-cit-reg-back">← Back</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- DASHBOARD (shown after login) -->
+  <div id="cit-dash" class="is-hidden">
+    <div class="portal-topbar">
+      <div>
+        <div class="portal-user-title" id="cit-welcome"></div>
+        <div class="portal-user-meta" id="cit-info"></div>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" id="btn-cit-logout">↩ Logout</button>
+    </div>
+
+    <div class="grid-main-side">
+      <!-- Submit grievance -->
+      <div class="card">
+        <div class="card-title">📮 Lodge a New Grievance</div>
+        <div id="submit-alert"></div>
+        <div class="form-grid">
+          <div class="fg"><label>Village</label>
+            <select id="grv-village"></select>
+          </div>
+          <div class="fg"><label>Department / Category</label>
+            <select id="grv-dept"></select>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="fg"><label>Description</label>
+            <textarea id="grv-desc" placeholder="Describe the problem in detail…" maxlength="300"></textarea>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="fg"><label>Severity (40%)</label>
+            <select id="grv-severity">
+              <option value="25">Low (25)</option>
+              <option value="50" selected>Medium (50)</option>
+              <option value="75">High (75)</option>
+              <option value="100">Critical (100)</option>
+            </select>
+          </div>
+          <div class="fg"><label>Affected People (30% · 1,000 = 100)</label>
+            <input id="grv-affected" type="number" min="1" max="100000" value="150"/>
+          </div>
+          <div class="fg"><label>Recurrence Count (15% · 4 = 100)</label>
+            <input id="grv-recurrence" type="number" min="1" max="100" value="1"/>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div id="grv-score-preview" class="hbadge">Weighted Priority Score: 28% (Waiting 0d = 0)</div>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-primary" id="btn-cit-submit">📤 Submit Grievance</button>
+        </div>
+        <div id="submit-receipt" class="mt-14"></div>
+      </div>
+
+      <!-- Track + reopen -->
+      <div class="col-stack">
+        <div class="card">
+          <div class="card-title">🔍 Track Complaint Status</div>
+          <div class="fg"><label>Citizen Ticket Number</label><input id="track-id" type="text" placeholder="e.g. CT-1001 or 1001" maxlength="16"/></div>
+          <div class="btn-row mt-10">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-cit-track">🔎 Search</button>
+          </div>
+          <div id="track-result" class="mt-12"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">🔄 Reopen Resolved Complaint</div>
+          <div class="fg"><label>Citizen Ticket Number</label><input id="reopen-id" type="text" placeholder="e.g. CT-1006 or 1006" maxlength="16"/></div>
+          <div class="btn-row mt-10">
+            <button type="button" class="btn btn-warn btn-sm" id="btn-cit-reopen">🔄 Reopen</button>
+          </div>
+          <div id="reopen-result" class="mt-10"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- My grievances -->
+    <div class="section-head">📋 My Submitted Grievances</div>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>#ID / Case</th><th>Village</th><th>Department</th><th>Priority</th><th>Days</th><th>Status</th><th>Citizen Feedback</th></tr></thead>
+        <tbody id="my-grievances-tbody"></tbody>
+      </table>
+    </div>
+
+    <!-- Feedback modal inline -->
+    <div id="feedback-panel" class="mt-16 is-hidden">
+      <div class="card maxw-420">
+        <div class="card-title">⭐ Service Feedback — Ticket CT-<span id="fb-tid"></span></div>
+        <div class="form-grid">
+          <div class="fg"><label>Rating (1–5 stars)</label>
+            <select id="fb-rating">
+              <option value="1">★ 1 — Very Poor</option>
+              <option value="2">★★ 2 — Poor</option>
+              <option value="3">★★★ 3 — Average</option>
+              <option value="4">★★★★ 4 — Good</option>
+              <option value="5">★★★★★ 5 — Excellent</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="fg"><label>Comment (optional)</label>
+            <textarea id="fb-comment" placeholder="Your remarks…" maxlength="200"></textarea>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-success" id="btn-fb-submit">✅ Submit Feedback</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-fb-cancel">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════════════════
+     PANEL 3 — FIELD OFFICER PORTAL
+═══════════════════════════════════════════════════════════════════════════ -->
+<div id="panel-official" class="panel">
+
+  <div id="off-auth" class="auth-box">
+    <div class="auth-title">🔧 Field Officer Portal</div>
+    <div class="card">
+      <div class="form-grid">
+        <div class="fg"><label>Username</label><input id="off-uname" placeholder="Username" maxlength="60"/></div>
+        <div class="fg"><label>Password</label><input id="off-pass" type="password" placeholder="Password" maxlength="60"/></div>
+      </div>
+      <div class="btn-row mt-4">
+        <button type="button" id="off-login-btn" class="btn btn-primary">🔑 Login</button>
+      </div>
+      <div id="off-lock-alert" class="mt-12"></div>
+    </div>
+  </div>
+
+  <div id="off-dash" class="is-hidden">
+    <div class="portal-topbar">
+      <div>
+        <div class="portal-user-title" id="off-welcome"></div>
+        <div class="portal-user-meta" id="off-dept-info"></div>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" id="btn-off-logout">↩ Logout</button>
+    </div>
+
+    <div class="grid-main-side">
+      <div class="card">
+        <div class="card-title">📋 Priority Dispatch Queue (Urgent First)</div>
+        <div id="off-pq-display"></div>
+      </div>
+      <div class="col-stack">
+        <div class="card">
+          <div class="card-title">🔎 Lookup Case / Ticket Details</div>
+          <div class="fg"><label>Official Case or Citizen Ticket</label><input id="off-view-id" type="text" placeholder="e.g. OFF-502 or CT-1002" maxlength="16"/></div>
+          <div class="btn-row mt-10">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-off-view">View</button>
+          </div>
+          <div id="off-detail-result" class="mt-10"></div>
+        </div>
+        <div class="card">
+          <div class="card-title">🚨 Escalate Urgent Case</div>
+          <div class="fg"><label>Official Case ID</label><input id="off-esc-id" type="text" placeholder="e.g. OFF-502 or 502" maxlength="16"/></div>
+          <div class="btn-row mt-10">
+            <button type="button" class="btn btn-danger btn-sm" id="btn-off-escalate">🚨 Escalate</button>
+          </div>
+          <div id="off-esc-result" class="mt-8"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-title">✏ Update Case Status &amp; Field Notes</div>
+        <div class="form-grid">
+          <div class="fg"><label>Official Case ID</label><input id="off-upd-id" type="text" placeholder="e.g. OFF-502 or 502" maxlength="16"/></div>
+          <div class="fg"><label>New Status</label>
+            <select id="off-upd-status">
+              <option value="In Progress">In Progress</option>
+              <option value="Pending">Pending</option>
+              <option value="Escalated">Escalated</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="fg"><label>Remarks / Field Notes</label>
+            <textarea id="off-upd-remarks" placeholder="Add field remarks…" maxlength="200"></textarea>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-warn" id="btn-off-update">💾 Update Status</button>
+        </div>
+        <div id="off-upd-result" class="mt-8"></div>
+      </div>
+      <div class="card">
+        <div class="card-title">✅ Close &amp; Resolve Complaint</div>
+        <div class="form-grid">
+          <div class="fg"><label>Official Case ID</label><input id="off-res-id" type="text" placeholder="e.g. OFF-502 or 502" maxlength="16"/></div>
+        </div>
+        <div class="form-grid">
+          <div class="fg"><label>Resolution Remarks</label>
+            <textarea id="off-res-remarks" placeholder="Describe the action taken…" maxlength="200"></textarea>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-success" id="btn-off-resolve">✅ Mark Resolved</button>
+        </div>
+        <div id="off-res-result" class="mt-8"></div>
+      </div>
+    </div>
+
+    <div class="section-head">🗂 Resolved Case Archive (Your Department)</div>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>#ID / Case</th><th>Village</th><th>Department</th><th>Resolved At</th><th>Rating</th><th>Remarks</th></tr></thead>
+        <tbody id="off-archive-tbody"></tbody>
+      </table>
+    </div>
+    <div class="section-head">📜 Departmental Activity Log</div>
+    <div id="off-history-display"></div>
+  </div>
+</div>
+
+</main>
+
+<!-- ═══════════════════════════ TOAST ═══════════════════════════ -->
+<div id="toast"></div>
+
+<script src="public_app.js"></script>
+</body>
+</html>

@@ -6,7 +6,7 @@
  *
  *  Core Modules:
  *    1. Citizen Portal      — Grievance lodging, status tracking, reopen & feedback
- *    2. Field Official      — Priority triage, task lifecycle, route optimization
+ *    2. Field Official      — Priority triage, task lifecycle, escalations & archive
  *    3. Administration     — Account governance, audit ledger & operational analytics
  *    4. Storage Engine      — Plain text persistence (*.txt)
  *
@@ -93,9 +93,14 @@
 #define NUM_VILLAGES         6
 #define NUM_DEPARTMENTS      5
 #define TICKET_ID_START      1001
+#define OFFICIAL_ID_START    501
 
-#define PRIORITY_EMERGENCY   10
-#define PRIORITY_NORMAL      5
+#define PRIORITY_EMERGENCY   75     /* 75%-100% = Critical / High-Priority */
+#define PRIORITY_NORMAL      35
+#define SEV_LOW              25
+#define SEV_MEDIUM           50
+#define SEV_HIGH             75
+#define SEV_CRITICAL         100
 #define ESCALATION_THRESHOLD 7      /* days_pending >= this → auto-escalate */
 
 /* File names (Plain text persistence) */
@@ -154,8 +159,9 @@ typedef struct {
 
 /* ── 3. Grievance Service Ticket Record ── */
 typedef struct GrievanceNode {
-    /* Identity */
-    int  ticket_id;
+    /* Dual Ticket Identity */
+    int  citizen_ticket_id;       /* individual citizen receipt (CT-1001+) */
+    int  official_ticket_id;      /* consolidated field work order (OFF-501+) */
     int  citizen_id;              /* links back to citizen */
 
     /* Location & classification */
@@ -169,8 +175,11 @@ typedef struct GrievanceNode {
     /* Workflow state */
     char status[MAX_STATUS];      /* "Pending" | "In Progress" |
                                      "Escalated" | "Resolved" */
-    int  priority;                /* 5 or 10 */
-    int  days_pending;            /* increments each simulated day */
+    int  priority;                /* 0-100 weighted percentage score */
+    int  severity;                /* 25=Low, 50=Med, 75=High, 100=Critical */
+    int  affected_population;     /* people impacted (1,000 -> 100%) */
+    int  recurrence_count;        /* recurrences (4 -> 100%) */
+    int  days_pending;            /* increments each simulated day (20 -> 100%) */
     int  assigned_official_id;    /* -1 = unassigned */
     char remarks[MAX_REMARKS];    /* official field notes */
 
@@ -185,17 +194,18 @@ typedef struct GrievanceNode {
     struct GrievanceNode *next;   /* next record in ledger */
 } GrievanceNode;
 
-/* ── 4. Fast Ticket Search Index Node ── */
+/* ── 4. Fast Citizen Ticket Search Index Node ── */
 typedef struct BSTNode {
-    int            ticket_id;
+    int            citizen_ticket_id;
     GrievanceNode *ref;           /* direct pointer into active ledger */
     struct BSTNode *left, *right;
 } BSTNode;
 
-/* ── 5. Priority Task Dispatch Queue Node ── */
+/* ── 5. Consolidated Official Priority Task Dispatch Queue Node ── */
 typedef struct PQNode {
-    int            ticket_id;
+    int            official_ticket_id;
     int            priority;
+    int            petitioner_count;
     int            days_pending;
     GrievanceNode *ref;
     struct PQNode *next;
@@ -210,9 +220,10 @@ typedef struct HistEntry {
     struct HistEntry *next;
 } HistEntry;
 
-/* ── Flat structs for binary file I/O ── */
+/* ── Flat structs for file I/O reference ── */
 typedef struct {
-    int  ticket_id;
+    int  citizen_ticket_id;
+    int  official_ticket_id;
     int  citizen_id;
     int  village_id;
     int  dept_id;
@@ -247,7 +258,8 @@ static Official  officials[MAX_OFFICIALS];
 static int       official_count = 0;
 static int       next_official_id = 101;
 
-static int       next_ticket_id = TICKET_ID_START;
+static int       next_citizen_ticket_id  = TICKET_ID_START;
+static int       next_official_ticket_id = OFFICIAL_ID_START;
 
 /* Core Service Registry & Fast-Lookup Indexes */
 static GrievanceNode *ledger_head = NULL;   /* Active Grievance Ledger */
@@ -465,7 +477,7 @@ static void print_subheader(const char *title) {
 static void sanitize_pipes(char *str) {
     if (!str) return;
     for (int i = 0; str[i]; i++) {
-        if (str[i] == '|') str[i] = '-';
+        if (str[i] == '|') str[i] = '/';
         if (str[i] == '\n' || str[i] == '\r') str[i] = ' ';
     }
 }
@@ -530,7 +542,7 @@ static void read_password(const char *prompt, char *buf, int size) {
                 fflush(stdout);
             }
         } else if (c >= 0x20 && c < 0x7F && len < size - 1) {
-            if (c == '|') c = '-';
+            if (c == '|') c = '/';
             buf[len++] = (char)c;
             buf[len]   = '\0';
             putchar('*');
@@ -1033,6 +1045,19 @@ static void animate_sidebar_transition(const SidebarLayoutConfig *cfg,
     }
 }
 
+/* Consume trailing newline in piped non-TTY mode or clear footer line on TTY */
+static void leave_sidebar_selection(int add_newline_on_tty) {
+    console_leave_nav_mode();
+    if (!g_is_tty) {
+        int nxt = getchar();
+        if (nxt == '\r') nxt = getchar();
+        if (nxt != '\n' && nxt != EOF) ungetc(nxt, stdin);
+    } else {
+        printf(add_newline_on_tty ? "\033[%d;1H\033[K\n" : "\033[%d;1H\033[K",
+               UI_BODY_START_ROW + UI_BODY_ROWS + 1);
+    }
+}
+
 /* Interactive sidebar dashboard event loop returning selected key */
 static int run_sidebar_menu(const SidebarLayoutConfig *cfg) {
     int expanded     = 0;
@@ -1106,8 +1131,7 @@ static int run_sidebar_menu(const SidebarLayoutConfig *cfg) {
                 return '0';
             }
             if (k == 0x01 && cfg->allow_secret_admin) {
-                console_leave_nav_mode();
-                printf("\033[%d;1H\033[K", UI_BODY_START_ROW + UI_BODY_ROWS + 1);
+                leave_sidebar_selection(0);
                 return 0x01;
             }
             if ((k == '\t' || k == 'm' || k == 'M') && g_is_tty) {
@@ -1125,11 +1149,7 @@ static int run_sidebar_menu(const SidebarLayoutConfig *cfg) {
             }
             for (int i = 0; i < cfg->item_count; i++) {
                 if (k == (unsigned char)cfg->items[i].key) {
-                    console_leave_nav_mode();
-                    if (g_is_tty) {
-                        printf("\033[%d;1H\033[K\n",
-                               UI_BODY_START_ROW + UI_BODY_ROWS + 1);
-                    }
+                    leave_sidebar_selection(1);
                     return k;
                 }
             }
@@ -1158,6 +1178,40 @@ static int read_int(const char *prompt, int lo, int hi) {
         }
         clear_input_buffer();
         printf("  " ANSI_RED "[!] Enter a number between %d and %d." ANSI_RESET "\n", lo, hi);
+    }
+}
+
+/* Parse ticket/case input accepting "1001", "CT-1001", "501", "OFF-501", or 0 */
+static int read_ticket_id(const char *prompt) {
+    char buf[64];
+    while (1) {
+        printf("  %s", prompt);
+        fflush(stdout);
+        buf[0] = '\0';
+        if (!fgets(buf, sizeof(buf), stdin)) return 0;
+        buf[strcspn(buf, "\r\n")] = '\0';
+        sanitize_pipes(buf);
+        const char *p = buf;
+        while (*p == ' ' || *p == '\t' || *p == '#') p++;
+        if ((p[0] == 'C' || p[0] == 'c') &&
+            (p[1] == 'T' || p[1] == 't')) {
+            p += 2;
+            if (*p == '-') p++;
+        } else if ((p[0] == 'O' || p[0] == 'o') &&
+                   (p[1] == 'F' || p[1] == 'f') &&
+                   (p[2] == 'F' || p[2] == 'f')) {
+            p += 3;
+            if (*p == '-') p++;
+        }
+        if (*p >= '0' && *p <= '9') {
+            char *endp = NULL;
+            long val = strtol(p, &endp, 10);
+            while (endp && (*endp == ' ' || *endp == '\t')) endp++;
+            if (endp && *endp == '\0' && val >= 0 && val <= 999999L) {
+                return (int)val;
+            }
+        }
+        printf("  " ANSI_RED "[!] Enter a valid numeric ID (e.g. 1001, CT-1001, 501, OFF-501) or 0." ANSI_RESET "\n");
     }
 }
 
@@ -1201,12 +1255,19 @@ static void hist_push(int ticket_id, const char *action, const char *actor) {
 static void hist_display(void) {
     HistEntry *cur = hist_head;
     if (!cur) { printf("  [History log is empty]\n"); return; }
-    printf("  %-6s %-30s %-20s %s\n", "TktID", "Action", "Actor", "Timestamp");
-    print_line('-', 68);
+    printf("  %-9s %-30s %-20s %s\n", "RefID", "Action", "Actor", "Timestamp");
+    print_line('-', 72);
     int idx = 1;
     while (cur && idx <= 50) {          /* show up to 50 most recent */
-        printf("  %-6d %-30s %-20s %s\n",
-               cur->ticket_id, cur->action, cur->actor, cur->timestamp);
+        char refbuf[16];
+        if (cur->ticket_id >= TICKET_ID_START)
+            snprintf(refbuf, sizeof(refbuf), "CT-%d", cur->ticket_id);
+        else if (cur->ticket_id >= OFFICIAL_ID_START)
+            snprintf(refbuf, sizeof(refbuf), "OFF-%d", cur->ticket_id);
+        else
+            snprintf(refbuf, sizeof(refbuf), "#%d", cur->ticket_id);
+        printf("  %-9s %-30s %-20s %s\n",
+               refbuf, cur->action, cur->actor, cur->timestamp);
         cur = cur->next;
         idx++;
     }
@@ -1224,23 +1285,49 @@ static void hist_free(void) {
  *  CENTRAL GRIEVANCE SERVICE RECORD LEDGER
  * ═══════════════════════════════════════════════════════════════ */
 
-/*  Allocate + zero-fill a new node and append it to the TAIL */
-static GrievanceNode *ll_append(int ticket_id, int citizen_id,
-                                int village_id, int dept_id,
+static int normalize_severity(int sev, int is_hazard) {
+    if (sev == SEV_LOW || sev == SEV_MEDIUM || sev == SEV_HIGH || sev == SEV_CRITICAL)
+        return sev;
+    return is_hazard ? SEV_CRITICAL : SEV_MEDIUM;
+}
+
+static int compute_priority_score(int severity, int affected_pop,
+                                  int recurrence_cnt, int elapsed_days) {
+    double sev  = (double)normalize_severity(severity, 0);
+    double imp  = (affected_pop > 0 ? affected_pop : 0) / 10.0;
+    if (imp > 100.0) imp = 100.0;
+    double rec  = (recurrence_cnt > 0 ? recurrence_cnt : 1) * 25.0;
+    if (rec > 100.0) rec = 100.0;
+    double wait = (elapsed_days > 0 ? elapsed_days : 0) * 5.0;
+    if (wait > 100.0) wait = 100.0;
+    double sc   = (0.40 * sev) + (0.30 * imp) + (0.15 * rec) + (0.15 * wait);
+    int r = (int)(sc + 0.5);
+    if (r < 0) r = 0;
+    if (r > 100) r = 100;
+    return r;
+}
+
+/*  Allocate + zero-fill a new Dual-ID node and append it to the TAIL */
+static GrievanceNode *ll_append(int citizen_tid, int official_tid,
+                                int citizen_id, int village_id, int dept_id,
                                 int is_hazard, const char *desc,
                                 int priority) {
     GrievanceNode *node = (GrievanceNode *)calloc(1, sizeof(GrievanceNode));
     if (!node) { fprintf(stderr, "malloc fail\n"); exit(1); }
 
-    node->ticket_id          = ticket_id;
-    node->citizen_id         = citizen_id;
-    node->village_id         = village_id;
-    node->dept_id            = dept_id;
-    node->is_hazard          = is_hazard;
-    node->priority           = priority;
-    node->days_pending       = 0;
+    node->citizen_ticket_id    = citizen_tid;
+    node->official_ticket_id   = official_tid;
+    node->citizen_id           = citizen_id;
+    node->village_id           = village_id;
+    node->dept_id              = dept_id;
+    node->is_hazard            = is_hazard;
+    node->severity             = is_hazard ? SEV_CRITICAL : SEV_MEDIUM;
+    node->affected_population  = 150;
+    node->recurrence_count     = 1;
+    node->priority             = priority;
+    node->days_pending         = 0;
     node->assigned_official_id = -1;
-    node->rating             = 0;
+    node->rating               = 0;
     strncpy(node->description, desc, MAX_DESC - 1);
     strncpy(node->status, "Pending", MAX_STATUS - 1);
     get_timestamp(node->submitted_at);
@@ -1256,29 +1343,90 @@ static GrievanceNode *ll_append(int ticket_id, int citizen_id,
     return node;
 }
 
-/*  Linear search by ticket_id */
-static GrievanceNode *ll_find(int ticket_id) {
+/*  Linear search by official_ticket_id (prefers unresolved active record) */
+static GrievanceNode *ll_find_official(int official_tid) {
     GrievanceNode *cur = ledger_head;
+    GrievanceNode *fallback = NULL;
     while (cur) {
-        if (cur->ticket_id == ticket_id) return cur;
+        if (cur->official_ticket_id == official_tid) {
+            if (strcmp(cur->status, "Resolved") != 0) return cur;
+            if (!fallback) fallback = cur;
+        }
         cur = cur->next;
     }
-    return NULL;
+    return fallback;
 }
 
-/*  Duplicate detection: unresolved ticket for same village + dept */
-static int ll_duplicate_check(int village_id, int dept_id, int *out_id) {
+/*  Tier-1 Guard: Reject duplicate if SAME citizen has unresolved issue in village + dept */
+static int ll_check_citizen_duplicate(int citizen_id, int village_id, int dept_id,
+                                      int *out_ctid, int *out_otid) {
     GrievanceNode *cur = ledger_head;
     while (cur) {
-        if (cur->village_id == village_id &&
+        if (cur->citizen_id == citizen_id &&
+            cur->village_id == village_id &&
             cur->dept_id    == dept_id    &&
             strcmp(cur->status, "Resolved") != 0) {
-            *out_id = cur->ticket_id;
+            if (out_ctid) *out_ctid = cur->citizen_ticket_id;
+            if (out_otid) *out_otid = cur->official_ticket_id;
             return 1;
         }
         cur = cur->next;
     }
     return 0;
+}
+
+/*  Tier-2 Consolidation: Find existing active official_ticket_id for village + dept */
+static int ll_find_active_official_case(int village_id, int dept_id,
+                                        GrievanceNode **out_rep) {
+    GrievanceNode *cur = ledger_head;
+    while (cur) {
+        if (cur->village_id == village_id &&
+            cur->dept_id    == dept_id    &&
+            strcmp(cur->status, "Resolved") != 0) {
+            if (out_rep) *out_rep = cur;
+            return cur->official_ticket_id;
+        }
+        cur = cur->next;
+    }
+    if (out_rep) *out_rep = NULL;
+    return 0;
+}
+
+/*  Count total citizen records linked to an official_ticket_id */
+static int ll_count_official_petitioners(int official_tid) {
+    int count = 0;
+    GrievanceNode *cur = ledger_head;
+    while (cur) {
+        if (cur->official_ticket_id == official_tid) count++;
+        cur = cur->next;
+    }
+    return count;
+}
+
+/*  Format comma-separated linked Citizen Ticket IDs (e.g., CT-1001, CT-1004) */
+static void ll_format_linked_citizens(int official_tid, char *buf, int buf_sz,
+                                      int active_only) {
+    if (!buf || buf_sz <= 0) return;
+    buf[0] = '\0';
+    int pos = 0;
+    GrievanceNode *cur = ledger_head;
+    while (cur) {
+        if (cur->official_ticket_id == official_tid &&
+            (!active_only || strcmp(cur->status, "Resolved") != 0)) {
+            char item[20];
+            int n = snprintf(item, sizeof(item), "%sCT-%d",
+                             pos > 0 ? ", " : "", cur->citizen_ticket_id);
+            if (pos + n >= buf_sz - 12) {
+                snprintf(buf + pos, (size_t)(buf_sz - pos), ", ...");
+                break;
+            }
+            memcpy(buf + pos, item, (size_t)n);
+            pos += n;
+            buf[pos] = '\0';
+        }
+        cur = cur->next;
+    }
+    if (pos == 0) snprintf(buf, (size_t)buf_sz, "(none)");
 }
 
 /*  Update status field */
@@ -1287,22 +1435,130 @@ static void ll_set_status(GrievanceNode *g, const char *status) {
     g->status[MAX_STATUS - 1] = '\0';
 }
 
-/*  Display a single grievance record (compact) */
+/*  Synchronize workflow state across all active records sharing an official_ticket_id */
+static int ll_sync_official_group(int official_tid, const char *status,
+                                  int new_priority, const char *remarks,
+                                  const char *resolved_at, int official_id) {
+    int synced = 0;
+    GrievanceNode *cur = ledger_head;
+    while (cur) {
+        if (cur->official_ticket_id == official_tid &&
+            strcmp(cur->status, "Resolved") != 0) {
+            if (status && status[0]) ll_set_status(cur, status);
+            if (status && strcmp(status, "Escalated") == 0) {
+                cur->severity  = SEV_CRITICAL;
+                cur->is_hazard = 1;
+            }
+            if (new_priority > 0) {
+                cur->priority = new_priority;
+            }
+            if (remarks && remarks[0]) {
+                strncpy(cur->remarks, remarks, MAX_REMARKS - 1);
+                cur->remarks[MAX_REMARKS - 1] = '\0';
+            }
+            if (resolved_at) {
+                strncpy(cur->resolved_at, resolved_at, MAX_TS - 1);
+                cur->resolved_at[MAX_TS - 1] = '\0';
+            }
+            if (official_id >= 0) cur->assigned_official_id = official_id;
+            synced++;
+        }
+        cur = cur->next;
+    }
+    return synced;
+}
+
+/*  Display a single citizen grievance record with linked Official Case context */
 static void ll_print_one(const GrievanceNode *g) {
-    printf("  Ticket ID     : #%d\n",  g->ticket_id);
-    printf("  Village       : %s\n",   villages[g->village_id]);
-    printf("  Department    : %s\n",   departments[g->dept_id]);
-    printf("  Hazard        : %s\n",   g->is_hazard ? "YES (Life-Safety)" : "No");
-    printf("  Priority      : %d\n",   g->priority);
-    printf("  Days Pending  : %d\n",   g->days_pending);
-    printf("  Status        : %s\n",   g->status);
-    printf("  Description   : %s\n",   g->description);
-    printf("  Submitted     : %s\n",   g->submitted_at);
+    int pet_cnt = ll_count_official_petitioners(g->official_ticket_id);
+    printf("  Citizen Ticket ID : CT-%d\n",  g->citizen_ticket_id);
+    printf("  Official Case ID  : OFF-%d (%d %s linked)\n",
+           g->official_ticket_id, pet_cnt, pet_cnt == 1 ? "citizen" : "citizens");
+    printf("  Village           : %s\n",   villages[g->village_id]);
+    printf("  Department        : %s\n",   departments[g->dept_id]);
+    printf("  Severity          : %d (%s)\n", g->severity,
+           g->severity >= SEV_CRITICAL ? "Critical" :
+           g->severity >= SEV_HIGH ? "High" :
+           g->severity >= SEV_MEDIUM ? "Medium" : "Low");
+    printf("  Affected Pop.     : %d | Recurrences: %d\n",
+           g->affected_population, g->recurrence_count);
+    printf("  Priority Score    : %d%%\n",  g->priority);
+    printf("  Days Pending      : %d\n",   g->days_pending);
+    printf("  Status            : %s\n",   g->status);
+    printf("  Description       : %s\n",   g->description);
+    printf("  Submitted         : %s\n",   g->submitted_at);
+    if (g->resolved_at[0])
+        printf("  Resolved At       : %s\n", g->resolved_at);
     if (g->remarks[0])
-        printf("  Remarks       : %s\n", g->remarks);
+        printf("  Remarks           : %s\n", g->remarks);
     if (g->rating > 0) {
-        printf("  Citizen Rating: %d/5 stars\n", g->rating);
-        printf("  Feedback      : %s\n", g->feedback);
+        printf("  Citizen Rating    : %d/5 stars\n", g->rating);
+        printf("  Feedback          : %s\n", g->feedback);
+    }
+}
+
+/*  Find registered citizen record by numeric ID (including historical profiles) */
+static const Citizen *citizen_find_by_id(int id) {
+    for (int i = 0; i < citizen_count; i++) {
+        if (citizens[i].citizen_id == id) return &citizens[i];
+    }
+    return NULL;
+}
+
+/*  Display consolidated Official Case breakdown showing all co-petitioners */
+static void ll_print_official_case(int official_tid) {
+    GrievanceNode *rep = ll_find_official(official_tid);
+    if (!rep) {
+        printf("  Official Case OFF-%d not found.\n", official_tid);
+        return;
+    }
+    int total_pet = 0, any_hazard = 0, max_pri = rep->priority, max_days = rep->days_pending;
+    char linked[256];
+    GrievanceNode *cur = ledger_head;
+    while (cur) {
+        if (cur->official_ticket_id == official_tid) {
+            total_pet++;
+            if (cur->is_hazard) any_hazard = 1;
+            if (cur->priority > max_pri) max_pri = cur->priority;
+            if (cur->days_pending > max_days) max_days = cur->days_pending;
+        }
+        cur = cur->next;
+    }
+    ll_format_linked_citizens(official_tid, linked, (int)sizeof(linked), 0);
+
+    printf("  Official Case ID  : OFF-%d\n", official_tid);
+    printf("  Reports Count     : %d %s Reported\n",
+           total_pet, total_pet == 1 ? "Citizen" : "Citizens");
+    printf("  Linked Ticket IDs : %s\n", linked);
+    printf("  Village           : %s\n", villages[rep->village_id]);
+    printf("  Department        : %s\n", departments[rep->dept_id]);
+    printf("  Hazard Flag       : %s\n", any_hazard ? "YES (Life-Safety Escalated)" : "No");
+    printf("  Case Priority     : %d\n", max_pri);
+    printf("  Days Pending (Max): %d\n", max_days);
+    printf("  Case Status       : %s\n", rep->status);
+    if (rep->remarks[0])
+        printf("  Official Remarks  : %s\n", rep->remarks);
+    if (rep->resolved_at[0])
+        printf("  Resolved At       : %s\n", rep->resolved_at);
+
+    print_line('-', 74);
+    printf("  LINKED CITIZEN SUBMISSIONS FOR OFF-%d:\n", official_tid);
+    cur = ledger_head;
+    while (cur) {
+        if (cur->official_ticket_id == official_tid) {
+            const Citizen *c = citizen_find_by_id(cur->citizen_id);
+            const char *cname  = c ? c->name  : "Unknown";
+            const char *cphone = c ? c->phone : "N/A";
+            printf("  • CT-%-5d | %-18.18s | Ph: %-12.12s | %-11s | %s\n",
+                   cur->citizen_ticket_id, cname, cphone,
+                   cur->is_hazard ? "[HAZARD]" : "[Normal]",
+                   cur->description);
+            if (cur->rating > 0) {
+                printf("             Rating: %d/5 stars | Feedback: %s\n",
+                       cur->rating, cur->feedback);
+            }
+        }
+        cur = cur->next;
     }
 }
 
@@ -1318,32 +1574,32 @@ static void ll_free_all(void) {
 }
 
 /* ═══════════════════════════════════════════════════════════════
- *  HIGH-SPEED TICKET SEARCH & INDEXING ENGINE
+ *  HIGH-SPEED CITIZEN TICKET SEARCH & INDEXING ENGINE (BST)
  * ═══════════════════════════════════════════════════════════════ */
-static BSTNode *bst_new(int ticket_id, GrievanceNode *ref) {
+static BSTNode *bst_new(int citizen_tid, GrievanceNode *ref) {
     BSTNode *n = (BSTNode *)malloc(sizeof(BSTNode));
     if (!n) { fprintf(stderr, "bst malloc\n"); exit(1); }
-    n->ticket_id = ticket_id;
-    n->ref       = ref;
-    n->left = n->right = NULL;
+    n->citizen_ticket_id = citizen_tid;
+    n->ref               = ref;
+    n->left = n->right   = NULL;
     return n;
 }
 
-static BSTNode *bst_insert(BSTNode *root, int tid, GrievanceNode *ref) {
-    if (!root) return bst_new(tid, ref);
-    if (tid < root->ticket_id)
-        root->left  = bst_insert(root->left,  tid, ref);
-    else if (tid > root->ticket_id)
-        root->right = bst_insert(root->right, tid, ref);
+static BSTNode *bst_insert(BSTNode *root, int ctid, GrievanceNode *ref) {
+    if (!root) return bst_new(ctid, ref);
+    if (ctid < root->citizen_ticket_id)
+        root->left  = bst_insert(root->left,  ctid, ref);
+    else if (ctid > root->citizen_ticket_id)
+        root->right = bst_insert(root->right, ctid, ref);
     return root;
 }
 
 /*  O(log n) lookup — returns linked-list node pointer or NULL */
-static GrievanceNode *bst_search(BSTNode *root, int tid) {
+static GrievanceNode *bst_search(BSTNode *root, int ctid) {
     if (!root) return NULL;
-    if (tid == root->ticket_id) return root->ref;
-    if (tid  < root->ticket_id) return bst_search(root->left,  tid);
-    return bst_search(root->right, tid);
+    if (ctid == root->citizen_ticket_id) return root->ref;
+    if (ctid  < root->citizen_ticket_id) return bst_search(root->left,  ctid);
+    return bst_search(root->right, ctid);
 }
 
 static void bst_free(BSTNode *root) {
@@ -1354,55 +1610,58 @@ static void bst_free(BSTNode *root) {
 }
 
 /* ═══════════════════════════════════════════════════════════════
- *  TASK DISPATCH & EMERGENCY TRIAGE ENGINE (Urgent First)
+ *  CONSOLIDATED OFFICIAL TASK DISPATCH & EMERGENCY TRIAGE ENGINE (PQ)
  * ═══════════════════════════════════════════════════════════════ */
 
-/*  Insert into PQ keeping descending order */
-static void pq_insert(int tid, int pri, int days, GrievanceNode *ref) {
-    /* Reject if already present */
+/*  Sort order: Priority DESC, Petitioner Count DESC, Days Pending DESC */
+static int pq_is_higher(int pri, int pet_count, int days, const PQNode *other) {
+    if (pri != other->priority) return pri > other->priority;
+    if (pet_count != other->petitioner_count) return pet_count > other->petitioner_count;
+    return days >= other->days_pending;
+}
+
+/*  Insert one consolidated Official Case into PQ keeping strict descending order */
+static void pq_insert(int off_tid, int pri, int pet_count, int days, GrievanceNode *ref) {
+    /* Enforce 1 consolidated row per official_ticket_id */
     PQNode *chk = pq_front;
     while (chk) {
-        if (chk->ticket_id == tid) return;
+        if (chk->official_ticket_id == off_tid) return;
         chk = chk->next;
     }
 
     PQNode *node = (PQNode *)malloc(sizeof(PQNode));
     if (!node) { fprintf(stderr, "pq malloc\n"); exit(1); }
-    node->ticket_id  = tid;
-    node->priority   = pri;
-    node->days_pending = days;
-    node->ref        = ref;
-    node->next       = NULL;
+    node->official_ticket_id = off_tid;
+    node->priority           = pri;
+    node->petitioner_count   = pet_count;
+    node->days_pending       = days;
+    node->ref                = ref;
+    node->next               = NULL;
 
-    /* Compare: higher priority first; ties broken by more days_pending */
-    if (!pq_front ||
-        pri > pq_front->priority ||
-        (pri == pq_front->priority && days >= pq_front->days_pending)) {
+    if (!pq_front || pq_is_higher(pri, pet_count, days, pq_front)) {
         node->next = pq_front;
         pq_front   = node;
         return;
     }
     PQNode *cur = pq_front;
-    while (cur->next &&
-           !(pri > cur->next->priority ||
-             (pri == cur->next->priority && days >= cur->next->days_pending))) {
+    while (cur->next && !pq_is_higher(pri, pet_count, days, cur->next)) {
         cur = cur->next;
     }
     node->next = cur->next;
     cur->next  = node;
 }
 
-/*  Remove a ticket_id from PQ (after resolution / status change) */
-static void pq_remove(int tid) {
+/*  Remove an official_ticket_id once from PQ (after resolution / rebuild) */
+static void pq_remove(int off_tid) {
     if (!pq_front) return;
-    if (pq_front->ticket_id == tid) {
+    if (pq_front->official_ticket_id == off_tid) {
         PQNode *tmp = pq_front;
         pq_front = pq_front->next;
         free(tmp);
         return;
     }
     PQNode *cur = pq_front;
-    while (cur->next && cur->next->ticket_id != tid) cur = cur->next;
+    while (cur->next && cur->next->official_ticket_id != off_tid) cur = cur->next;
     if (cur->next) {
         PQNode *tmp = cur->next;
         cur->next   = tmp->next;
@@ -1410,29 +1669,69 @@ static void pq_remove(int tid) {
     }
 }
 
-/*  Re-insert with updated priority (escalation) */
-static void pq_update_priority(int tid, int new_pri, int days) {
-    pq_remove(tid);
-    GrievanceNode *g = ll_find(tid);
-    if (g) pq_insert(tid, new_pri, days, g);
+/*  Recompute weighted 0-100 priority score, petitioner count & re-key PQ cleanly */
+static void pq_sync_official(int off_tid) {
+    pq_remove(off_tid);
+    GrievanceNode *cur = ledger_head;
+    GrievanceNode *rep = NULL;
+    int count = 0;
+    int max_sev = 0;
+    int max_pop = 0;
+    int max_rec = 0;
+    int max_days = 0;
+
+    while (cur) {
+        if (cur->official_ticket_id == off_tid &&
+            strcmp(cur->status, "Resolved") != 0) {
+            if (!rep) rep = cur;
+            count++;
+            int sev = normalize_severity(cur->severity, cur->is_hazard);
+            cur->severity = sev;
+            if (sev > max_sev) max_sev = sev;
+            if (cur->affected_population > max_pop) max_pop = cur->affected_population;
+            if (cur->recurrence_count > max_rec) max_rec = cur->recurrence_count;
+            if (cur->days_pending > max_days) max_days = cur->days_pending;
+        }
+        cur = cur->next;
+    }
+    if (count > 0 && rep) {
+        if (count > max_rec) max_rec = count;
+        int cohort_score = compute_priority_score(max_sev, max_pop, max_rec, max_days);
+        /* Keep cohort priority & components synchronized across active siblings */
+        cur = ledger_head;
+        while (cur) {
+            if (cur->official_ticket_id == off_tid &&
+                strcmp(cur->status, "Resolved") != 0) {
+                cur->priority = cohort_score;
+                if (max_sev >= SEV_CRITICAL) cur->is_hazard = 1;
+            }
+            cur = cur->next;
+        }
+        pq_insert(off_tid, cohort_score, count, max_days, rep);
+    }
 }
 
-/*  Display entire PQ */
+/*  Display entire Consolidated Priority Queue */
 static void pq_display(void) {
     PQNode *cur = pq_front;
     if (!cur) { printf("  [No pending tasks to display]\n"); return; }
-    printf("  %-6s %-16s %-16s %-5s %-8s %s\n",
-           "ID", "Village", "Department", "Pri", "Days", "Status");
-    print_line('-', 68);
+    printf("  %-8s %-13s %-15s %-4s %-5s %-5s %-11s %s\n",
+           "CaseID", "Village", "Department", "Pri", "Rpts", "Days", "Status", "Linked Tickets");
+    print_line('-', 84);
     while (cur) {
         GrievanceNode *g = cur->ref;
-        printf("  %-6d %-16s %-16s %-5d %-8d %s\n",
-               cur->ticket_id,
+        char cids[48], oidbuf[16];
+        snprintf(oidbuf, sizeof(oidbuf), "OFF-%d", cur->official_ticket_id);
+        ll_format_linked_citizens(cur->official_ticket_id, cids, (int)sizeof(cids), 1);
+        printf("  %-8s %-13s %-15s %-4d %-5d %-5d %-11s %s\n",
+               oidbuf,
                villages[g->village_id],
                departments[g->dept_id],
                cur->priority,
+               cur->petitioner_count,
                cur->days_pending,
-               g->status);
+               g->status,
+               cids);
         cur = cur->next;
     }
 }
@@ -1553,9 +1852,10 @@ static void load_officials(void) {
 static void save_grievances(void) {
     FILE *f = fopen(FILE_GRIEVANCES, "w");
     if (!f) return;
-    fprintf(f, "# GRIEVANCES DATABASE\n");
-    fprintf(f, "# NEXT_TICKET_ID: %d\n", next_ticket_id);
-    fprintf(f, "# ticket_id|citizen_id|village_id|dept_id|is_hazard|priority|days_pending|assigned_official_id|status|submitted_at|resolved_at|rating|description|remarks|feedback\n");
+    fprintf(f, "# GRIEVANCES DATABASE (Dual Ticket ID Architecture)\n");
+    fprintf(f, "# NEXT_CITIZEN_TICKET_ID: %d\n", next_citizen_ticket_id);
+    fprintf(f, "# NEXT_OFFICIAL_CASE_ID: %d\n", next_official_ticket_id);
+    fprintf(f, "# citizen_ticket_id|official_ticket_id|citizen_id|village_id|dept_id|is_hazard|priority|days_pending|assigned_official_id|status|submitted_at|resolved_at|rating|description|remarks|feedback|severity|affected_population|recurrence_count\n");
     GrievanceNode *cur = ledger_head;
     while (cur) {
         char desc[MAX_DESC], rem[MAX_REMARKS], fb[MAX_COMMENT];
@@ -1565,8 +1865,9 @@ static void save_grievances(void) {
         sanitize_pipes(desc);
         sanitize_pipes(rem);
         sanitize_pipes(fb);
-        fprintf(f, "%d|%d|%d|%d|%d|%d|%d|%d|%s|%s|%s|%d|%s|%s|%s\n",
-                cur->ticket_id,
+        fprintf(f, "%d|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s|%s|%d|%s|%s|%s|%d|%d|%d\n",
+                cur->citizen_ticket_id,
+                cur->official_ticket_id,
                 cur->citizen_id,
                 cur->village_id,
                 cur->dept_id,
@@ -1580,7 +1881,10 @@ static void save_grievances(void) {
                 cur->rating,
                 desc,
                 rem,
-                fb);
+                fb,
+                normalize_severity(cur->severity, cur->is_hazard),
+                cur->affected_population > 0 ? cur->affected_population : 150,
+                cur->recurrence_count > 0 ? cur->recurrence_count : 1);
         cur = cur->next;
     }
     fclose(f);
@@ -1592,32 +1896,51 @@ static void load_grievances(void) {
     char line[1024];
     while (fgets(line, sizeof(line), f)) {
         if (line[0] == '#' || line[0] == '\r' || line[0] == '\n') {
-            if (strncmp(line, "# NEXT_TICKET_ID:", 17) == 0) {
-                sscanf(line + 17, "%d", &next_ticket_id);
+            if (strncmp(line, "# NEXT_CITIZEN_TICKET_ID:", 25) == 0) {
+                sscanf(line + 25, "%d", &next_citizen_ticket_id);
+            } else if (strncmp(line, "# NEXT_OFFICIAL_CASE_ID:", 24) == 0) {
+                sscanf(line + 24, "%d", &next_official_ticket_id);
+            } else if (strncmp(line, "# NEXT_TICKET_ID:", 17) == 0) {
+                sscanf(line + 17, "%d", &next_citizen_ticket_id);
             }
             continue;
         }
-        char *flds[16] = {0};
-        int nf = split_line(line, flds, 16);
-        if (nf < 13) continue;
+        char *flds[20] = {0};
+        int nf = split_line(line, flds, 20);
+        if (nf < 14) continue;
 
-        int tid  = atoi(flds[0]);
-        int cid  = atoi(flds[1]);
-        int vid  = atoi(flds[2]);
-        int did  = atoi(flds[3]);
-        int haz  = atoi(flds[4]);
-        int pri  = atoi(flds[5]);
-        int days = atoi(flds[6]);
-        int aoid = atoi(flds[7]);
-        const char *stat = flds[8];
-        const char *sub  = flds[9];
-        const char *res  = flds[10];
-        int rat  = atoi(flds[11]);
-        const char *desc = flds[12];
-        const char *rem  = (nf > 13) ? flds[13] : "";
-        const char *fb   = (nf > 14) ? flds[14] : "";
+        int ctid = atoi(flds[0]);
+        int otid = atoi(flds[1]);
+        int cid  = atoi(flds[2]);
+        int vid  = atoi(flds[3]);
+        int did  = atoi(flds[4]);
+        int haz  = atoi(flds[5]);
+        int pri  = atoi(flds[6]);
+        int days = atoi(flds[7]);
+        int aoid = atoi(flds[8]);
+        const char *stat = flds[9];
+        const char *sub  = flds[10];
+        const char *res  = flds[11];
+        int rat  = atoi(flds[12]);
+        const char *desc = flds[13];
+        const char *rem  = (nf > 14) ? flds[14] : "";
+        const char *fb   = (nf > 15) ? flds[15] : "";
+        int sev  = (nf > 16 && atoi(flds[16]) > 0) ? normalize_severity(atoi(flds[16]), haz)
+                                                   : (haz ? SEV_CRITICAL : SEV_MEDIUM);
+        int pop  = (nf > 17 && atoi(flds[17]) > 0) ? atoi(flds[17]) : (haz ? 400 : 150);
+        int rec  = (nf > 18 && atoi(flds[18]) > 0) ? atoi(flds[18]) : 1;
+        if (nf <= 16) {
+            pri = compute_priority_score(sev, pop, rec, days);
+        }
 
-        GrievanceNode *node = ll_append(tid, cid, vid, did, haz, desc, pri);
+        if (vid < 0 || vid >= NUM_VILLAGES || did < 0 || did >= NUM_DEPARTMENTS) continue;
+        if (ctid >= next_citizen_ticket_id)  next_citizen_ticket_id  = ctid + 1;
+        if (otid >= next_official_ticket_id) next_official_ticket_id = otid + 1;
+
+        GrievanceNode *node = ll_append(ctid, otid, cid, vid, did, haz, desc, pri);
+        node->severity             = sev;
+        node->affected_population  = pop;
+        node->recurrence_count     = rec;
         ll_set_status(node, stat);
         strncpy(node->submitted_at, sub, MAX_TS - 1);
         strncpy(node->resolved_at,  res, MAX_TS - 1);
@@ -1627,12 +1950,12 @@ static void load_grievances(void) {
         node->assigned_official_id = aoid;
         node->rating               = rat;
 
-        /* Rebuild BST for every record */
-        bst_root = bst_insert(bst_root, tid, node);
+        /* Index every individual citizen receipt in BST for O(log n) search */
+        bst_root = bst_insert(bst_root, ctid, node);
 
-        /* Rebuild PQ only for active (non-resolved) tickets */
+        /* Consolidate active official cases into Priority Queue */
         if (strcmp(stat, "Resolved") != 0) {
-            pq_insert(tid, pri, days, node);
+            pq_sync_official(otid);
         }
     }
     fclose(f);
@@ -1779,9 +2102,10 @@ static void seed_initial_data(void) {
     bst_free(bst_root); bst_root = NULL;
     pq_free();
     hist_free();
-    citizen_count   = 0;  next_citizen_id  = 1;
-    official_count  = 0;  next_official_id = 101;
-    next_ticket_id  = TICKET_ID_START;
+    citizen_count           = 0;  next_citizen_id         = 1;
+    official_count          = 0;  next_official_id        = 101;
+    next_citizen_ticket_id  = TICKET_ID_START;
+    next_official_ticket_id = OFFICIAL_ID_START;
 
     char ts[MAX_TS];
     get_timestamp(ts);
@@ -1940,17 +2264,53 @@ static void seed_initial_data(void) {
         {40,2,1,0, 5, 0,114,"Uninsulated jumper sparking near threshing yard.","Resolved","Replaced with shrouded ABC connector clamp.","2026-11-12 16:02:00","2026-11-16 16:46:00",5,"Prevented fire risk during harvest."},
         { 2,3,2,0, 5, 0,122,"Loose cobbles on inner lane outside cooperative bank.","Resolved","Re-laid interlocking pavers over compacted sand.","2026-11-13 08:09:00","2026-11-15 17:57:00",0,""},
         {46,4,3,0, 5, 0,104,"Sanitation tricycle tyres punctured blocking ward waste pickup.","Resolved","Solid puncture-proof tyres fitted across 4 carts.","2026-11-14 09:16:00","2026-11-17 11:08:00",4,"Daily door-to-door pickup resumed."},
-        { 6,5,4,0, 5, 0,125,"Ujjwala LPG subsidy bank linkage verification batch.","Resolved","Completed NPCI mapper check for 15 families.","2026-11-15 10:23:00","2026-11-19 12:19:00",0,""}
+        { 6,5,4,0, 5, 0,125,"Ujjwala LPG subsidy bank linkage verification batch.","Resolved","Completed NPCI mapper check for 15 families.","2026-11-15 10:23:00","2026-11-19 12:19:00",0,""},
+        /* ── Co-petitioner Seed Records demonstrating Consolidated Official Cases ── */
+        {22,1,1,1,10, 8,101,"Fallen 11kV conductor also blocking school bus lane in Rampur East.","Escalated","Sent to divisional lineman team for pole isolation.","2026-11-20 08:45:00","",0,""},
+        {23,1,1,0,10, 7,101,"40 Ward 1 homes without power from the same snapped high-tension wire.","Escalated","Sent to divisional lineman team for pole isolation.","2026-11-21 09:10:00","",0,""},
+        {24,2,0,0, 5, 7,102,"Ward 3 families walking 1.5km for drinking water while handpump sits broken.","Pending","Spare cylinder indented from block store.","2026-11-21 11:00:00","",0,""},
+        {25,2,0,0, 5, 6,102,"Primary school kitchen also lacks drinking water from broken Ward 3 pump.","Pending","Spare cylinder indented from block store.","2026-11-22 10:15:00","",0,""},
+        {26,3,2,0,10, 3,103,"Ambulance vans and two-wheelers stuck in flooded trench near PHC gate.","In Progress","Road crew dispatched with bitumen mix. ETA 2 days.","2026-11-25 14:20:00","",0,""},
+        {30,2,2,0, 5, 0,103,"School auto-rickshaws also getting stuck in potholes along Panchayat Bhavan approach lane.","Resolved","200m gravel compaction and roller levelling completed.","2026-11-14 11:05:00","2026-11-17 16:40:00",4,"Approach lane leveled well, school autos run smoothly now."}
     };
     int n_seeds = (int)(sizeof(seeds) / sizeof(seeds[0]));
     for (int i = 0; i < n_seeds; i++) {
+        int ctid = next_citizen_ticket_id++;
+        int otid = 0;
+        if (strcmp(seeds[i].status, "Resolved") != 0) {
+            otid = ll_find_active_official_case(seeds[i].vid, seeds[i].did, NULL);
+        } else if (seeds[i].res_at[0]) {
+            GrievanceNode *cur = ledger_head;
+            while (cur) {
+                if (cur->village_id == seeds[i].vid &&
+                    cur->dept_id    == seeds[i].did &&
+                    strcmp(cur->status, "Resolved") == 0 &&
+                    strcmp(cur->resolved_at, seeds[i].res_at) == 0) {
+                    otid = cur->official_ticket_id;
+                    break;
+                }
+                cur = cur->next;
+            }
+        }
+        if (otid == 0) {
+            otid = next_official_ticket_id++;
+        }
+
+        int sev = seeds[i].haz ? SEV_CRITICAL : (seeds[i].pri >= 10 ? SEV_HIGH : SEV_MEDIUM);
+        int pop = seeds[i].haz ? 400 : (seeds[i].pri >= 10 ? 300 : 150);
+        int rec = 1;
+        int init_score = compute_priority_score(sev, pop, rec, seeds[i].days);
+
         GrievanceNode *g = ll_append(
-            next_ticket_id, seeds[i].cid,
-            seeds[i].vid,   seeds[i].did,
-            seeds[i].haz,   seeds[i].desc,
-            seeds[i].pri);
+            ctid, otid, seeds[i].cid,
+            seeds[i].vid, seeds[i].did,
+            seeds[i].haz, seeds[i].desc,
+            init_score);
 
         ll_set_status(g, seeds[i].status);
+        g->severity             = sev;
+        g->affected_population  = pop;
+        g->recurrence_count     = rec;
         g->days_pending         = seeds[i].days;
         g->assigned_official_id = seeds[i].aoid;
         strncpy(g->remarks, seeds[i].remarks, MAX_REMARKS - 1);
@@ -1960,12 +2320,12 @@ static void seed_initial_data(void) {
         if (seeds[i].res_at[0])
             strncpy(g->resolved_at, seeds[i].res_at, MAX_TS - 1);
 
-        bst_root = bst_insert(bst_root, next_ticket_id, g);
-        if (strcmp(seeds[i].status, "Resolved") != 0)
-            pq_insert(next_ticket_id, seeds[i].pri, seeds[i].days, g);
+        bst_root = bst_insert(bst_root, ctid, g);
+        if (strcmp(seeds[i].status, "Resolved") != 0) {
+            pq_sync_official(otid);
+        }
 
-        hist_push(next_ticket_id, seeds[i].status, "System");
-        next_ticket_id++;
+        hist_push(ctid, seeds[i].status, "System");
     }
 
     save_all();
@@ -1988,13 +2348,6 @@ static Citizen *citizen_find_by_creds(const char *aadhaar, const char *phone) {
             strcmp(citizens[i].phone,   phone)   == 0)
             return &citizens[i];
     }
-    return NULL;
-}
-
-static Citizen *citizen_find_by_id(int id) {
-    for (int i = 0; i < citizen_count; i++)
-        if (citizens[i].active && citizens[i].citizen_id == id)
-            return &citizens[i];
     return NULL;
 }
 
@@ -2037,7 +2390,7 @@ static void citizen_register(void) {
     printf("  Login using your Aadhaar + Phone number.\n");
 }
 
-/* ── 1. Submit Grievance (with strict duplicate rejection) ── */
+/* ── 1. Submit Grievance (Two-Tier Smart Duplicate Guard & Co-Petitioner Link) ── */
 static void citizen_submit(Citizen *cit) {
     printf("\n");
     print_subheader("Submit New Grievance");
@@ -2054,77 +2407,123 @@ static void citizen_submit(Citizen *cit) {
         printf("    %d. %s\n", i, departments[i]);
     int did = read_int("Category (0-4): ", 0, NUM_DEPARTMENTS - 1);
 
-    /* ── DUPLICATE REJECTION ──
-       If an unresolved ticket exists for same Village + Category, REJECT. */
-    int existing_id = 0;
-    if (ll_duplicate_check(vid, did, &existing_id)) {
+    /* ── TIER 1: SAME CITIZEN DUPLICATE GUARD ── */
+    int dup_ctid = 0, dup_otid = 0;
+    if (ll_check_citizen_duplicate(cit->citizen_id, vid, did, &dup_ctid, &dup_otid)) {
         printf("\n  ╔══════════════════════════════════════════════════════╗\n");
-        printf("  ║  DUPLICATE SUBMISSION REJECTED                       ║\n");
+        printf("  ║  DUPLICATE SUBMISSION REJECTED (SAME CITIZEN)        ║\n");
         printf("  ╚══════════════════════════════════════════════════════╝\n");
-        printf("  An unresolved complaint for  %-16s\n", departments[did]);
-        printf("  in %-20s already exists.\n", villages[vid]);
-        printf("  Existing Ticket ID : #%d\n", existing_id);
-        printf("  Please track that ticket or wait for it to be resolved\n");
-        printf("  before submitting a new one for the same issue.\n");
+        printf("  You already have an active unresolved complaint for\n");
+        printf("  %-16s in %-20s.\n", departments[did], villages[vid]);
+        printf("  Your Ticket ID   : CT-%d\n", dup_ctid);
+        printf("  Official Case ID : OFF-%d\n", dup_otid);
+        printf("  Please track CT-%d or wait for Official Case OFF-%d\n",
+               dup_ctid, dup_otid);
+        printf("  to be resolved before submitting again.\n");
         return;
     }
 
     char desc[MAX_DESC];
     read_line("Description (what is the problem?): ", desc, MAX_DESC);
 
-    printf("  Is this a life-safety hazard? (1=Yes / 0=No): ");
-    int haz;
-    scanf("%d", &haz);
-    clear_input_buffer();
-    if (haz != 0 && haz != 1) haz = 0;
+    int sev_ch = read_int("Severity (1=Low/25, 2=Medium/50, 3=High/75, 4=Critical/100): ", 1, 4);
+    const int sev_map[] = {SEV_LOW, SEV_MEDIUM, SEV_HIGH, SEV_CRITICAL};
+    int sev = sev_map[sev_ch - 1];
+    int haz = (sev >= SEV_CRITICAL) ? 1 : 0;
+    int pop = read_int("Affected Population (people, e.g. 1-5000): ", 1, 100000);
+    int rec = read_int("Recurrence Count (1=First time .. 4+=Frequent): ", 1, 100);
 
-    int pri = haz ? PRIORITY_EMERGENCY : PRIORITY_NORMAL;
+    /* ── TIER 2: DIFFERENT CITIZEN -> LINK TO ACTIVE OFFICIAL CASE ── */
+    GrievanceNode *active_rep = NULL;
+    int existing_otid = ll_find_active_official_case(vid, did, &active_rep);
 
-    GrievanceNode *g = ll_append(next_ticket_id, cit->citizen_id,
+    int ctid = next_citizen_ticket_id++;
+    int otid = 0;
+    int pri  = compute_priority_score(sev, pop, rec, 0);
+    int linked_mode = 0;
+
+    if (existing_otid > 0 && active_rep) {
+        linked_mode = 1;
+        otid = existing_otid;
+    } else {
+        otid = next_official_ticket_id++;
+    }
+
+    GrievanceNode *g = ll_append(ctid, otid, cit->citizen_id,
                                   vid, did, haz, desc, pri);
-    bst_root = bst_insert(bst_root, next_ticket_id, g);
-    pq_insert(next_ticket_id, pri, 0, g);
-    hist_push(next_ticket_id, "Submitted", cit->name);
+    g->severity            = sev;
+    g->affected_population = pop;
+    g->recurrence_count    = rec;
+    if (linked_mode && active_rep) {
+        ll_set_status(g, active_rep->status);
+        g->assigned_official_id = active_rep->assigned_official_id;
+        if (active_rep->remarks[0]) {
+            strncpy(g->remarks, active_rep->remarks, MAX_REMARKS - 1);
+            g->remarks[MAX_REMARKS - 1] = '\0';
+        }
+    }
 
-    printf("\n  ╔══════════════════════════════════════════════════════╗\n");
-    printf("  ║  GRIEVANCE SUBMITTED — RECEIPT                       ║\n");
-    printf("  ╚══════════════════════════════════════════════════════╝\n");
-    printf("  Ticket ID     : #%d\n",  next_ticket_id);
-    printf("  Category      : %s\n",  departments[did]);
-    printf("  Village       : %s\n",  villages[vid]);
-    printf("  Priority      : %d  (%s)\n", pri,
-           haz ? "EMERGENCY" : "Normal");
-    printf("  Status        : Pending\n");
-    printf("  Submitted At  : %s\n",  g->submitted_at);
+    bst_root = bst_insert(bst_root, ctid, g);
+    pq_sync_official(otid);
+    int total_pet = ll_count_official_petitioners(otid);
 
-    next_ticket_id++;
+    if (linked_mode) {
+        hist_push(ctid, "Attached to Active Case", cit->name);
+        printf("\n  ╔══════════════════════════════════════════════════════╗\n");
+        printf("  ║  GRIEVANCE ATTACHED TO ACTIVE FIELD INVESTIGATION    ║\n");
+        printf("  ╚══════════════════════════════════════════════════════╝\n");
+        printf("  Citizen Ticket ID : CT-%d  (Your personal receipt)\n", ctid);
+        printf("  Official Case ID  : OFF-%d (Existing consolidated case)\n", otid);
+        printf("  Co-Petitioners    : %d Citizens Reported on OFF-%d\n", total_pet, otid);
+        printf("  Category          : %s\n", departments[did]);
+        printf("  Village           : %s\n", villages[vid]);
+        printf("  Priority Score    : %d%%  (%s)\n", g->priority,
+               g->priority >= PRIORITY_EMERGENCY ? "CRITICAL/HIGH" : "Standard");
+        printf("  Live Status       : %s\n", g->status);
+        if (haz)
+            printf("  [ALERT] Critical severity updated OFF-%d priority score to %d%%!\n", otid, g->priority);
+        printf("  Submitted At      : %s\n", g->submitted_at);
+    } else {
+        hist_push(ctid, "Submitted", cit->name);
+        printf("\n  ╔══════════════════════════════════════════════════════╗\n");
+        printf("  ║  GRIEVANCE SUBMITTED — DUAL RECEIPT                  ║\n");
+        printf("  ╚══════════════════════════════════════════════════════╝\n");
+        printf("  Citizen Ticket ID : CT-%d  (Track your personal receipt)\n", ctid);
+        printf("  Official Case ID  : OFF-%d (Field dispatch work order)\n", otid);
+        printf("  Category          : %s\n", departments[did]);
+        printf("  Village           : %s\n", villages[vid]);
+        printf("  Priority Score    : %d%%  (Sev:%d Pop:%d Rec:%d)\n",
+               g->priority, g->severity, g->affected_population, g->recurrence_count);
+        printf("  Status            : Pending\n");
+        printf("  Submitted At      : %s\n", g->submitted_at);
+    }
+
     save_all();
     {
         char logbuf[768];
         snprintf(logbuf, sizeof(logbuf),
-                 "Village: %s; Dept: %s; Priority: %d (%s); Status: Pending; Desc: %s",
-                 villages[vid], departments[did], pri,
-                 haz ? "Hazard" : "Normal", desc);
-        append_master_record("GRIEVANCE_SUBMIT", cit->name, g->ticket_id, logbuf);
+                 "CT-%d linked to OFF-%d | Petitioners: %d | Village: %s; Dept: %s; Priority: %d (%s); Status: %s; Desc: %s",
+                 ctid, otid, total_pet, villages[vid], departments[did], g->priority,
+                 haz ? "Hazard" : "Normal", g->status, desc);
+        append_master_record(linked_mode ? "GRIEVANCE_CONSOLIDATE" : "GRIEVANCE_SUBMIT",
+                             cit->name, ctid, logbuf);
     }
 }
 
-/* ── 2. Track Grievance Status by Ticket ID ── */
+/* ── 2. Track Grievance Status by Citizen Ticket ID (BST O(log n)) ── */
 static void citizen_track(void) {
     printf("\n");
     print_subheader("Track Grievance");
-    printf("  Enter your ticket number: ");
-    int tid;
-    scanf("%d", &tid);
-    clear_input_buffer();
+    int tid = read_ticket_id("Enter your Citizen Ticket ID (e.g. CT-1001 or 1001): ");
+    if (tid == 0) return;
 
     GrievanceNode *g = bst_search(bst_root, tid);  /* O(log n) */
     if (!g) {
-        printf("  [!] Ticket #%d not found in the system.\n", tid);
+        printf("  [!] Citizen Ticket CT-%d not found in the system.\n", tid);
         return;
     }
-    printf("\n  Search Result:\n");
-    print_line('-', 50);
+    printf("\n  Search Result (BST Lookup):\n");
+    print_line('-', 58);
     ll_print_one(g);
 }
 
@@ -2135,13 +2534,19 @@ static void citizen_view_mine(Citizen *cit) {
 
     GrievanceNode *cur = ledger_head;
     int found = 0;
-    printf("  %-6s %-16s %-16s %-5s %-8s %s\n",
-           "ID", "Village", "Department", "Pri", "Days", "Status");
-    print_line('-', 68);
+    printf("  %-8s %-8s %-5s %-12s %-15s %-4s %-5s %s\n",
+           "CitID", "CaseID", "Rpts", "Village", "Department", "Pri", "Days", "Status");
+    print_line('-', 80);
     while (cur) {
         if (cur->citizen_id == cit->citizen_id) {
-            printf("  %-6d %-16s %-16s %-5d %-8d %s\n",
-                   cur->ticket_id,
+            char cbuf[16], obuf[16];
+            snprintf(cbuf, sizeof(cbuf), "CT-%d", cur->citizen_ticket_id);
+            snprintf(obuf, sizeof(obuf), "OFF-%d", cur->official_ticket_id);
+            int rpts = ll_count_official_petitioners(cur->official_ticket_id);
+            printf("  %-8s %-8s %-5d %-12s %-15s %-4d %-5d %s\n",
+                   cbuf,
+                   obuf,
+                   rpts,
                    villages[cur->village_id],
                    departments[cur->dept_id],
                    cur->priority,
@@ -2154,65 +2559,67 @@ static void citizen_view_mine(Citizen *cit) {
     if (!found) printf("  [You have no grievances on record]\n");
 }
 
-/* ── 4. Reopen Grievance ──
-   Rules: ticket must be "Resolved" AND belong to this citizen.
-   Effect: status → "Pending", days_pending = 0,
-           priority recalculated from hazard flag,
-           re-inserted into Priority Queue.
-*/
+/* ── 4. Reopen Grievance ── */
 static void citizen_reopen(Citizen *cit) {
     printf("\n");
     print_subheader("Reopen a Resolved Grievance");
-    printf("  Enter ticket number to reopen: ");
-    int tid;
-    scanf("%d", &tid);
-    clear_input_buffer();
+    int tid = read_ticket_id("Enter Citizen Ticket ID to reopen (e.g. CT-1006 or 1006): ");
+    if (tid == 0) return;
 
     GrievanceNode *g = bst_search(bst_root, tid);
-    if (!g) { printf("  [!] Ticket #%d not found.\n", tid); return; }
+    if (!g) { printf("  [!] Citizen Ticket CT-%d not found.\n", tid); return; }
     if (g->citizen_id != cit->citizen_id) {
         printf("  [!] You can only reopen your own tickets.\n"); return;
     }
     if (strcmp(g->status, "Resolved") != 0) {
-        printf("  [!] Ticket #%d is not resolved (Status: %s).\n",
+        printf("  [!] Citizen Ticket CT-%d is not resolved (Status: %s).\n",
                tid, g->status);
         return;
     }
 
-    /* Recalculate priority, reset days, change status */
-    g->priority     = g->is_hazard ? PRIORITY_EMERGENCY : PRIORITY_NORMAL;
-    g->days_pending = 0;
-    g->rating       = 0;           /* clear old feedback so citizen can re-rate */
-    g->feedback[0]  = '\0';
+    /* Check if another citizen already has an active OFF case on this (village, dept) */
+    GrievanceNode *active_rep = NULL;
+    int active_otid = ll_find_active_official_case(g->village_id, g->dept_id, &active_rep);
+    if (active_otid > 0 && active_rep) {
+        g->official_ticket_id = active_otid;
+    }
+
+    g->days_pending   = 0;
+    g->recurrence_count = (g->recurrence_count > 0 ? g->recurrence_count : 1) + 1;
+    g->severity       = normalize_severity(g->severity, g->is_hazard);
+    g->priority       = compute_priority_score(g->severity, g->affected_population, g->recurrence_count, 0);
+    g->rating         = 0;
+    g->feedback[0]    = '\0';
     g->resolved_at[0] = '\0';
-    ll_set_status(g, "Pending");
-    pq_insert(tid, g->priority, 0, g);    /* re-enter Priority Queue */
+    ll_set_status(g, (active_otid > 0 && active_rep) ? active_rep->status : "Pending");
+    pq_sync_official(g->official_ticket_id);
 
     hist_push(tid, "Reopened by Citizen", cit->name);
     save_all();
     {
         char logbuf[256];
         snprintf(logbuf, sizeof(logbuf),
-                 "Status: Pending; Priority: %d; Reopened by owner", g->priority);
+                 "CT-%d linked to OFF-%d | Status: %s; Priority: %d; Reopened by owner",
+                 tid, g->official_ticket_id, g->status, g->priority);
         append_master_record("GRIEVANCE_REOPEN", cit->name, tid, logbuf);
     }
 
-    printf("  [OK] Ticket #%d has been reopened.\n", tid);
-    printf("  Status reset to: Pending | Priority: %d\n", g->priority);
-    printf("  It will re-enter the official's task queue.\n");
+    printf("  [OK] Citizen Ticket CT-%d has been reopened (Case OFF-%d).\n",
+           tid, g->official_ticket_id);
+    printf("  Status: %s | Priority: %d\n", g->status, g->priority);
+    printf("  Case OFF-%d is active in the official dispatch queue.\n",
+           g->official_ticket_id);
 }
 
 /* ── 5. Give Feedback ── */
 static void citizen_feedback(Citizen *cit) {
     printf("\n");
     print_subheader("Give Feedback on Resolved Ticket");
-    printf("  Enter ticket number: ");
-    int tid;
-    scanf("%d", &tid);
-    clear_input_buffer();
+    int tid = read_ticket_id("Enter Citizen Ticket ID (e.g. CT-1006 or 1006): ");
+    if (tid == 0) return;
 
     GrievanceNode *g = bst_search(bst_root, tid);
-    if (!g) { printf("  [!] Ticket not found.\n"); return; }
+    if (!g) { printf("  [!] Citizen Ticket CT-%d not found.\n", tid); return; }
     if (g->citizen_id != cit->citizen_id) {
         printf("  [!] You can only rate your own tickets.\n"); return;
     }
@@ -2222,8 +2629,8 @@ static void citizen_feedback(Citizen *cit) {
         return;
     }
     if (g->rating > 0) {
-        printf("  [!] You have already rated this ticket (%d/5 stars).\n",
-               g->rating);
+        printf("  [!] You have already rated CT-%d (%d/5 stars).\n",
+               tid, g->rating);
         return;
     }
 
@@ -2234,11 +2641,12 @@ static void citizen_feedback(Citizen *cit) {
     {
         char logbuf[512];
         snprintf(logbuf, sizeof(logbuf),
-                 "Rating: %d/5; Comment: %s",
-                 g->rating, g->feedback[0] ? g->feedback : "None");
+                 "CT-%d (OFF-%d) Rating: %d/5; Comment: %s",
+                 tid, g->official_ticket_id, g->rating,
+                 g->feedback[0] ? g->feedback : "None");
         append_master_record("FEEDBACK_SUBMIT", cit->name, tid, logbuf);
     }
-    printf("  [OK] Thank you! Feedback recorded.\n");
+    printf("  [OK] Thank you! Feedback recorded for CT-%d.\n", tid);
 }
 
 /* ── Citizen Portal main loop ── */
@@ -2299,7 +2707,7 @@ static void portal_citizen(void) {
         snprintf(ws2, sizeof(ws2), "Total Filed  : %d Complaints", mine);
         snprintf(ws3, sizeof(ws3), "Active Cases : %d   |   Resolved: %d", my_act, my_res);
         snprintf(ws4, sizeof(ws4), "Feedback Due : %d Resolved Tickets Unrated", my_unrated);
-        snprintf(ws5, sizeof(ws5), "Note: Duplicate unresolved Village+Dept issues are blocked.");
+        snprintf(ws5, sizeof(ws5), "Note: Co-petitioners auto-link to active Village+Dept Official Cases.");
         snprintf(st1, sizeof(st1), " Filed: %-4d Act: %-3d", mine, my_act);
         snprintf(st2, sizeof(st2), " Hover Left / Tab");
 
@@ -2349,111 +2757,167 @@ static Official *official_find_by_creds(const char *uname, const char *pass) {
     return NULL;
 }
 
-/* ── 1. View Assigned Tasks (all non-resolved from their dept) ── */
+/*  Helper: resolve OFF-xxx or CT-xxx input to active consolidated Official Case */
+static int official_find_target_case(Official *off, const char *prompt,
+                                     GrievanceNode **out_rep) {
+    int id = read_ticket_id(prompt);
+    if (id == 0) return 0;
+
+    GrievanceNode *rep = ll_find_official(id);
+    if (!rep) {
+        GrievanceNode *cn = bst_search(bst_root, id);
+        if (cn) rep = ll_find_official(cn->official_ticket_id);
+        if (!rep) rep = cn;
+    }
+    if (!rep) {
+        printf("  [!] Case / Ticket #%d not found.\n", id);
+        return 0;
+    }
+    if (strcmp(rep->status, "Resolved") == 0) {
+        printf("  [!] Official Case OFF-%d is already resolved.\n",
+               rep->official_ticket_id);
+        return 0;
+    }
+    if (off->dept_assigned != -1 && rep->dept_id != off->dept_assigned) {
+        printf("  [!] Case OFF-%d belongs to %s — not your department.\n",
+               rep->official_ticket_id, departments[rep->dept_id]);
+        return 0;
+    }
+    *out_rep = rep;
+    return 1;
+}
+
+/* ── 1. View Assigned Tasks (Consolidated 1 row per active Official Case) ── */
 static void official_view_assigned(Official *off) {
     printf("\n");
-    print_subheader("View Assigned Tasks");
+    print_subheader("View Assigned Consolidated Cases");
 
+    int seen[256], seen_cnt = 0;
+    int total_cases = 0, total_reports = 0;
     GrievanceNode *cur = ledger_head;
-    int count = 0;
-    printf("  %-6s %-16s %-16s %-5s %-8s %s\n",
-           "ID", "Village", "Department", "Pri", "Days", "Status");
-    print_line('-', 68);
+    printf("  %-8s %-12s %-15s %-4s %-5s %-5s %-11s %s\n",
+           "CaseID", "Village", "Department", "Pri", "Rpts", "Days", "Status", "Linked Citizens");
+    print_line('-', 84);
     while (cur) {
         int dept_match = (off->dept_assigned == -1) ||
                          (cur->dept_id == off->dept_assigned);
         if (dept_match && strcmp(cur->status, "Resolved") != 0) {
-            printf("  %-6d %-16s %-16s %-5d %-8d %s\n",
-                   cur->ticket_id,
-                   villages[cur->village_id],
-                   departments[cur->dept_id],
-                   cur->priority,
-                   cur->days_pending,
-                   cur->status);
-            count++;
+            int otid = cur->official_ticket_id;
+            int already = 0;
+            for (int i = 0; i < seen_cnt; i++) {
+                if (seen[i] == otid) { already = 1; break; }
+            }
+            if (!already) {
+                if (seen_cnt < 256) seen[seen_cnt++] = otid;
+                int rpts = 0, max_pri = cur->priority, max_days = cur->days_pending;
+                GrievanceNode *sc = ledger_head;
+                while (sc) {
+                    if (sc->official_ticket_id == otid &&
+                        strcmp(sc->status, "Resolved") != 0) {
+                        rpts++;
+                        if (sc->priority > max_pri) max_pri = sc->priority;
+                        if (sc->days_pending > max_days) max_days = sc->days_pending;
+                    }
+                    sc = sc->next;
+                }
+                char obuf[16], cids[48];
+                snprintf(obuf, sizeof(obuf), "OFF-%d", otid);
+                ll_format_linked_citizens(otid, cids, (int)sizeof(cids), 1);
+                printf("  %-8s %-12s %-15s %-4d %-5d %-5d %-11s %s\n",
+                       obuf,
+                       villages[cur->village_id],
+                       departments[cur->dept_id],
+                       max_pri,
+                       rpts,
+                       max_days,
+                       cur->status,
+                       cids);
+                total_cases++;
+                total_reports += rpts;
+            }
         }
         cur = cur->next;
     }
-    if (!count) printf("  [No active tickets in your department]\n");
-    else {
-        print_line('-', 68);
-        printf("  Total Active Assigned Tickets: %d\n", count);
+    if (!total_cases) {
+        printf("  [No active cases in your department]\n");
+    } else {
+        print_line('-', 84);
+        printf("  Consolidated Active Cases: %d  (Total Linked Citizen Tickets: %d)\n",
+               total_cases, total_reports);
     }
 }
 
-/* ── 2. View by Priority (Urgent Task Triage) ── */
+/* ── 2. View by Priority (Consolidated PQ: Priority DESC, Rpts DESC, Days DESC) ── */
 static void official_view_priority(Official *off) {
     printf("\n");
-    print_subheader("View by Priority (Urgent First)");
+    print_subheader("Priority Triage Queue (Consolidated Official Cases)");
 
     PQNode *cur = pq_front;
     int found = 0, rank = 1;
-    printf("  %-4s %-6s %-16s %-16s %-5s %-8s %s\n",
-           "Rank","ID","Village","Department","Pri","Days","Status");
-    print_line('-', 72);
+    printf("  %-4s %-8s %-12s %-15s %-4s %-5s %-5s %-11s %s\n",
+           "Rank", "CaseID", "Village", "Department", "Pri", "Rpts", "Days", "Status", "Linked Citizens");
+    print_line('-', 88);
     while (cur) {
         GrievanceNode *g = cur->ref;
         int dept_match = (off->dept_assigned == -1) ||
                          (g->dept_id == off->dept_assigned);
         if (dept_match) {
-            printf("  %-4d %-6d %-16s %-16s %-5d %-8d %s\n",
-                   rank++, cur->ticket_id,
+            char obuf[16], cids[48];
+            snprintf(obuf, sizeof(obuf), "OFF-%d", cur->official_ticket_id);
+            ll_format_linked_citizens(cur->official_ticket_id, cids, (int)sizeof(cids), 1);
+            printf("  %-4d %-8s %-12s %-15s %-4d %-5d %-5d %-11s %s\n",
+                   rank++, obuf,
                    villages[g->village_id],
                    departments[g->dept_id],
                    cur->priority,
+                   cur->petitioner_count,
                    cur->days_pending,
-                   g->status);
+                   g->status,
+                   cids);
             found = 1;
         }
         cur = cur->next;
     }
-    if (!found) printf("  [No active tickets in your department]\n");
+    if (!found) printf("  [No active consolidated cases in your department]\n");
 }
 
-/* ── 3. View Full Details of a Ticket ── */
+/* ── 3. View Full Consolidated Details of a Case or Citizen Ticket ── */
 static void official_view_details(void) {
     printf("\n");
-    print_subheader("View Ticket Details");
-    printf("  Enter ticket number: ");
-    int tid;
-    scanf("%d", &tid);
-    clear_input_buffer();
+    print_subheader("Inspect Official Case & Linked Citizen Tickets");
+    int id = read_ticket_id("Enter Official Case ID or Citizen Ticket ID (e.g. OFF-501 or CT-1001): ");
+    if (id == 0) return;
 
-    GrievanceNode *g = bst_search(bst_root, tid);
-    if (!g) { printf("  [!] Ticket #%d not found.\n", tid); return; }
-
-    Citizen *cit = citizen_find_by_id(g->citizen_id);
-    printf("\n");
-    print_line('-', 50);
-    ll_print_one(g);
-    if (cit) {
-        printf("  Citizen Name  : %s\n", cit->name);
-        printf("  Citizen Phone : %s\n", cit->phone);
+    int otid = 0;
+    GrievanceNode *by_off = ll_find_official(id);
+    if (by_off) {
+        otid = by_off->official_ticket_id;
+    } else {
+        GrievanceNode *by_ct = bst_search(bst_root, id);
+        if (by_ct) otid = by_ct->official_ticket_id;
     }
+    if (otid == 0) {
+        printf("  [!] Case or Ticket #%d not found.\n", id);
+        return;
+    }
+    printf("\n");
+    print_line('-', 74);
+    ll_print_official_case(otid);
 }
 
-/* ── 4. Update Status & Remarks ── */
+/* ── 4. Update Status & Remarks (Synchronized across all co-petitioners) ── */
 static void official_update_status(Official *off) {
     printf("\n");
-    print_subheader("Update Status & Remarks");
-    printf("  Enter ticket number: ");
-    int tid;
-    scanf("%d", &tid);
-    clear_input_buffer();
-
-    GrievanceNode *g = ll_find(tid);
-    if (!g) { printf("  [!] Ticket #%d not found.\n", tid); return; }
-    if (strcmp(g->status, "Resolved") == 0) {
-        printf("  [!] Ticket is already resolved.\n"); return;
-    }
-    int dept_ok = (off->dept_assigned == -1) ||
-                  (g->dept_id == off->dept_assigned);
-    if (!dept_ok) {
-        printf("  [!] Ticket belongs to %s — not your department.\n",
-               departments[g->dept_id]);
+    print_subheader("Update Consolidated Case Status & Remarks");
+    GrievanceNode *g = NULL;
+    if (!official_find_target_case(off,
+            "Enter Official Case ID (e.g. OFF-501 or 501): ", &g)) {
         return;
     }
 
+    int otid = g->official_ticket_id;
+    int pet_cnt = ll_count_official_petitioners(otid);
+    printf("  Official Case  : OFF-%d (%d linked citizen ticket(s))\n", otid, pet_cnt);
     printf("  Current Status : %s\n", g->status);
     printf("  New Status:\n");
     printf("    1. In Progress\n");
@@ -2461,104 +2925,88 @@ static void official_update_status(Official *off) {
     printf("    3. Escalated\n");
     int sc = read_int("  Choice: ", 1, 3);
     const char *new_status[] = {"In Progress", "Pending", "Escalated"};
-    if (sc == 3) {
-        g->priority = PRIORITY_EMERGENCY;
-    }
-    ll_set_status(g, new_status[sc - 1]);
-    pq_update_priority(tid, g->priority, g->days_pending);
+    int new_pri = 0;
 
     char remarks[MAX_REMARKS];
     read_line("Add/Update Remarks: ", remarks, MAX_REMARKS);
-    if (remarks[0])
-        strncpy(g->remarks, remarks, MAX_REMARKS - 1);
 
-    hist_push(tid, new_status[sc - 1], off->name);
+    int synced = ll_sync_official_group(otid, new_status[sc - 1], new_pri,
+                                        remarks[0] ? remarks : NULL,
+                                        NULL, off->official_id);
+    pq_sync_official(otid);
+
+    hist_push(otid, new_status[sc - 1], off->name);
     save_all();
     {
         char logbuf[512];
         snprintf(logbuf, sizeof(logbuf),
-                 "Status: %s; Priority: %d; Remarks: %s",
-                 g->status, g->priority, g->remarks[0] ? g->remarks : "None");
-        append_master_record("STATUS_UPDATE", off->name, tid, logbuf);
+                 "OFF-%d synced %d citizen ticket(s) | Status: %s; Priority: %d; Remarks: %s",
+                 otid, synced, g->status, g->priority, g->remarks[0] ? g->remarks : "None");
+        append_master_record("STATUS_UPDATE", off->name, otid, logbuf);
     }
-    printf("  [OK] Status updated to: %s\n", g->status);
+    printf("  [OK] Case OFF-%d updated to '%s' (%d linked citizen receipt(s) synchronized).\n",
+           otid, g->status, synced);
 }
 
-/* ── 5. Escalate Critical / Overdue ── */
+/* ── 5. Escalate Critical / Overdue Consolidated Case ── */
 static void official_escalate(Official *off) {
     printf("\n");
-    print_subheader("Escalate Critical / Overdue Ticket");
-    printf("  Enter ticket number to escalate: ");
-    int tid;
-    scanf("%d", &tid);
-    clear_input_buffer();
-
-    GrievanceNode *g = ll_find(tid);
-    if (!g) { printf("  [!] Ticket not found.\n"); return; }
-    if (strcmp(g->status, "Resolved") == 0) {
-        printf("  [!] Cannot escalate a resolved ticket.\n"); return;
-    }
-    int dept_ok = (off->dept_assigned == -1) ||
-                  (g->dept_id == off->dept_assigned);
-    if (!dept_ok) {
-        printf("  [!] Ticket not in your department.\n"); return;
+    print_subheader("Escalate Critical / Overdue Case");
+    GrievanceNode *g = NULL;
+    if (!official_find_target_case(off,
+            "Enter Official Case ID to escalate (e.g. OFF-501 or 501): ", &g)) {
+        return;
     }
 
-    g->priority = PRIORITY_EMERGENCY;
-    ll_set_status(g, "Escalated");
-    pq_remove(tid);
-    pq_insert(tid, PRIORITY_EMERGENCY, g->days_pending, g);
-    hist_push(tid, "Escalated by Official", off->name);
+    int otid = g->official_ticket_id;
+    int synced = ll_sync_official_group(otid, "Escalated", 0,
+                                        NULL, NULL, off->official_id);
+    pq_sync_official(otid);
+    hist_push(otid, "Escalated by Official", off->name);
     save_all();
     {
         char logbuf[256];
         snprintf(logbuf, sizeof(logbuf),
-                 "Status: Escalated; Priority: %d; escalated by Field Officer",
-                 PRIORITY_EMERGENCY);
-        append_master_record("GRIEVANCE_ESCALATE", off->name, tid, logbuf);
+                 "OFF-%d (%d citizen ticket(s) synced) | Status: Escalated; Priority: %d%%",
+                 otid, synced, g->priority);
+        append_master_record("GRIEVANCE_ESCALATE", off->name, otid, logbuf);
     }
-    printf("  [OK] Ticket #%d escalated to Priority 10.\n", tid);
+    printf("  [OK] Official Case OFF-%d escalated to Priority Score %d%% (%d citizen receipt(s) synced).\n",
+           otid, g->priority, synced);
 }
 
-/* ── 6. Mark as Resolved ── */
+/* ── 6. Mark Consolidated Case as Resolved ── */
 static void official_resolve(Official *off) {
     printf("\n");
-    print_subheader("Mark Ticket as Resolved");
-    printf("  Enter ticket number: ");
-    int tid;
-    scanf("%d", &tid);
-    clear_input_buffer();
-
-    GrievanceNode *g = ll_find(tid);
-    if (!g) { printf("  [!] Ticket not found.\n"); return; }
-    if (strcmp(g->status, "Resolved") == 0) {
-        printf("  [!] Ticket is already resolved.\n"); return;
-    }
-    int dept_ok = (off->dept_assigned == -1) ||
-                  (g->dept_id == off->dept_assigned);
-    if (!dept_ok) {
-        printf("  [!] Ticket not in your department.\n"); return;
+    print_subheader("Mark Consolidated Case as Resolved");
+    GrievanceNode *g = NULL;
+    if (!official_find_target_case(off,
+            "Enter Official Case ID (e.g. OFF-501 or 501): ", &g)) {
+        return;
     }
 
-    char remarks[MAX_REMARKS];
+    int otid = g->official_ticket_id;
+    char remarks[MAX_REMARKS], res_ts[MAX_TS];
     read_line("Resolution Remarks: ", remarks, MAX_REMARKS);
-    if (remarks[0]) strncpy(g->remarks, remarks, MAX_REMARKS - 1);
+    get_timestamp(res_ts);
 
-    ll_set_status(g, "Resolved");
-    get_timestamp(g->resolved_at);
-    pq_remove(tid);     /* remove from active Priority Queue */
-    hist_push(tid, "Resolved", off->name);
+    int synced = ll_sync_official_group(otid, "Resolved", 0,
+                                        remarks[0] ? remarks : NULL,
+                                        res_ts, off->official_id);
+    pq_remove(otid);     /* remove consolidated work order once from Priority Queue */
+    hist_push(otid, "Resolved", off->name);
     save_all();
     {
         char logbuf[512];
         snprintf(logbuf, sizeof(logbuf),
-                 "Status: Resolved; ResolvedAt: %s; Remarks: %s",
-                 g->resolved_at, g->remarks[0] ? g->remarks : "None");
-        append_master_record("GRIEVANCE_RESOLVE", off->name, tid, logbuf);
+                 "OFF-%d resolved (%d citizen receipt(s) synced) | ResolvedAt: %s; Remarks: %s",
+                 otid, synced, res_ts, remarks[0] ? remarks : "None");
+        append_master_record("GRIEVANCE_RESOLVE", off->name, otid, logbuf);
     }
 
-    printf("  [OK] Ticket #%d marked as Resolved.\n", tid);
-    printf("  Citizen can now submit feedback.\n");
+    printf("  [OK] Official Case OFF-%d marked as Resolved (%d citizen receipt(s) synchronized).\n",
+           otid, synced);
+    printf("  All reporting citizens can now view resolution status and submit feedback.\n");
 }
 
 /* ── 7. View Archive / History ── */
@@ -2568,15 +3016,18 @@ static void official_view_archive(Official *off) {
 
     GrievanceNode *cur = ledger_head;
     int found = 0;
-    printf("  %-6s %-16s %-16s %-5s %s\n",
-           "ID", "Village", "Department", "★", "Resolved At");
-    print_line('-', 68);
+    printf("  %-8s %-8s %-13s %-15s %-4s %s\n",
+           "CitID", "CaseID", "Village", "Department", "★", "Resolved At");
+    print_line('-', 76);
     while (cur) {
         int dept_match = (off->dept_assigned == -1) ||
                          (cur->dept_id == off->dept_assigned);
         if (dept_match && strcmp(cur->status, "Resolved") == 0) {
-            printf("  %-6d %-16s %-16s %-5d %s\n",
-                   cur->ticket_id,
+            char cbuf[16], obuf[16];
+            snprintf(cbuf, sizeof(cbuf), "CT-%d", cur->citizen_ticket_id);
+            snprintf(obuf, sizeof(obuf), "OFF-%d", cur->official_ticket_id);
+            printf("  %-8s %-8s %-13s %-15s %-4d %s\n",
+                   cbuf, obuf,
                    villages[cur->village_id],
                    departments[cur->dept_id],
                    cur->rating,
@@ -2644,17 +3095,23 @@ static void portal_official(void) {
 
     int key;
     do {
-        int d_act = 0, d_esc = 0, d_res = 0, d_pri10 = 0;
+        int d_act_cases = 0, d_act_rpts = 0, d_esc_cases = 0, d_res = 0, d_pri10_cases = 0;
+        PQNode *pq = pq_front;
+        while (pq) {
+            GrievanceNode *g = pq->ref;
+            if (off->dept_assigned == -1 || g->dept_id == off->dept_assigned) {
+                d_act_cases++;
+                d_act_rpts += pq->petitioner_count;
+                if (strcmp(g->status, "Escalated") == 0) d_esc_cases++;
+                if (pq->priority >= PRIORITY_EMERGENCY)  d_pri10_cases++;
+            }
+            pq = pq->next;
+        }
         GrievanceNode *cur = ledger_head;
         while (cur) {
-            if (off->dept_assigned == -1 || cur->dept_id == off->dept_assigned) {
-                if (strcmp(cur->status, "Resolved") == 0) {
-                    d_res++;
-                } else {
-                    d_act++;
-                    if (strcmp(cur->status, "Escalated") == 0) d_esc++;
-                    if (cur->priority >= PRIORITY_EMERGENCY)   d_pri10++;
-                }
+            if ((off->dept_assigned == -1 || cur->dept_id == off->dept_assigned) &&
+                strcmp(cur->status, "Resolved") == 0) {
+                d_res++;
             }
             cur = cur->next;
         }
@@ -2662,12 +3119,12 @@ static void portal_official(void) {
         char sub[192], ws1[80], ws2[80], ws3[80], ws4[80], ws5[80], st1[40], st2[40];
         snprintf(sub, sizeof(sub), "Officer: %s (#%d) | Scope: %s",
                  off->name, off->official_id, dept_name);
-        snprintf(ws1, sizeof(ws1), "Active Queue       : %d Tickets", d_act);
-        snprintf(ws2, sizeof(ws2), "Priority 10 Urgent : %d Cases", d_pri10);
-        snprintf(ws3, sizeof(ws3), "Escalated Alerts   : %d Cases", d_esc);
-        snprintf(ws4, sizeof(ws4), "Resolved Archive   : %d Completed", d_res);
-        snprintf(ws5, sizeof(ws5), "Tip: Hover left edge or select [2] for Priority Queue.");
-        snprintf(st1, sizeof(st1), " Queue: %-3d Esc: %-3d", d_act, d_esc);
+        snprintf(ws1, sizeof(ws1), "Active Cases       : %d Cases (%d Citizen Reports)", d_act_cases, d_act_rpts);
+        snprintf(ws2, sizeof(ws2), "Critical (>=75%%)   : %d Consolidated Cases", d_pri10_cases);
+        snprintf(ws3, sizeof(ws3), "Escalated Alerts   : %d Consolidated Cases", d_esc_cases);
+        snprintf(ws4, sizeof(ws4), "Resolved Archive   : %d Completed Tickets", d_res);
+        snprintf(ws5, sizeof(ws5), "Tip: Hover left edge or select [2] for Priority Triage.");
+        snprintf(st1, sizeof(st1), " Cases: %-3d Esc: %-3d", d_act_cases, d_esc_cases);
         snprintf(st2, sizeof(st2), " Dept: %.15s", dept_name);
 
         SidebarLayoutConfig cfg;
@@ -3034,23 +3491,22 @@ static void admin_db_maintenance(void) {
 
     if (ch == 1) {
         printf("\n  COMPLETE RECORDS:\n");
-        print_line('-', 76);
+        print_line('-', 84);
         cur = ledger_head;
         if (!cur) { printf("  [Empty]\n"); return; }
-        printf("  %-6s %-18s %-12s %-16s %-4s %-4s %s\n",
-               "ID","Citizen","Village","Department","Pri","Days","Status");
-        print_line('-', 76);
+        printf("  %-8s %-8s %-17s %-12s %-15s %-4s %-4s %s\n",
+               "CitID", "CaseID", "Citizen", "Village", "Department", "Pri", "Days", "Status");
+        print_line('-', 84);
         int shown = 0;
         while (cur) {
-            const char *cname = "Unknown";
-            for (int i = 0; i < citizen_count; i++) {
-                if (citizens[i].citizen_id == cur->citizen_id) {
-                    cname = citizens[i].name;
-                    break;
-                }
-            }
-            printf("  %-6d %-18.18s %-12s %-16s %-4d %-4d %s\n",
-                   cur->ticket_id,
+            const Citizen *c = citizen_find_by_id(cur->citizen_id);
+            const char *cname = c ? c->name : "Unknown";
+            char cbuf[16], obuf[16];
+            snprintf(cbuf, sizeof(cbuf), "CT-%d", cur->citizen_ticket_id);
+            snprintf(obuf, sizeof(obuf), "OFF-%d", cur->official_ticket_id);
+            printf("  %-8s %-8s %-17.17s %-12s %-15s %-4d %-4d %s\n",
+                   cbuf,
+                   obuf,
                    cname,
                    villages[cur->village_id],
                    departments[cur->dept_id],
@@ -3060,7 +3516,7 @@ static void admin_db_maintenance(void) {
             shown++;
             cur = cur->next;
         }
-        print_line('-', 76);
+        print_line('-', 84);
         printf("  Total Grievance Records Displayed: %d\n", shown);
     }
     else if (ch == 2) {
@@ -3071,47 +3527,69 @@ static void admin_db_maintenance(void) {
         }
     }
     else if (ch == 3) {
-        /* ── SLA Escalation Check ── */
+        /* ── SLA Escalation Check (Consolidated by Official Case ID) ── */
         printf("\n  [SLA REVIEW] Advancing pending cycle (+1 day) for unresolved tickets...\n");
         int esc_count = 0;
-        char ts[MAX_TS]; get_timestamp(ts);
+        int active_otids[256], n_otids = 0;
         cur = ledger_head;
         while (cur) {
             if (strcmp(cur->status, "Resolved") != 0) {
                 cur->days_pending++;
-                if (cur->days_pending >= ESCALATION_THRESHOLD &&
-                    strcmp(cur->status, "Escalated") != 0) {
-                    cur->priority = PRIORITY_EMERGENCY;
-                    ll_set_status(cur, "Escalated");
-                    pq_remove(cur->ticket_id);
-                    pq_insert(cur->ticket_id,
-                              PRIORITY_EMERGENCY,
-                              cur->days_pending, cur);
-                    hist_push(cur->ticket_id,
-                              "Auto-Escalated (Day Threshold)", "System");
-                    {
-                        char logbuf[256];
-                        snprintf(logbuf, sizeof(logbuf),
-                                 "Auto-Escalated to Priority %d at Day %d",
-                                 PRIORITY_EMERGENCY, cur->days_pending);
-                        append_master_record("SLA_AUTO_ESCALATE", "System",
-                                             cur->ticket_id, logbuf);
+                int seen = 0;
+                for (int i = 0; i < n_otids; i++) {
+                    if (active_otids[i] == cur->official_ticket_id) {
+                        seen = 1;
+                        break;
                     }
-                    printf("  [ALERT] #%d auto-escalated (Day %d)\n",
-                           cur->ticket_id, cur->days_pending);
-                    esc_count++;
+                }
+                if (!seen && n_otids < 256) {
+                    active_otids[n_otids++] = cur->official_ticket_id;
                 }
             }
             cur = cur->next;
+        }
+
+        for (int i = 0; i < n_otids; i++) {
+            int otid = active_otids[i];
+            int max_days = 0, needs_esc = 0;
+            cur = ledger_head;
+            while (cur) {
+                if (cur->official_ticket_id == otid &&
+                    strcmp(cur->status, "Resolved") != 0) {
+                    if (cur->days_pending > max_days) max_days = cur->days_pending;
+                    if (strcmp(cur->status, "Escalated") != 0) needs_esc = 1;
+                }
+                cur = cur->next;
+            }
+            if (max_days >= ESCALATION_THRESHOLD && needs_esc) {
+                int synced = ll_sync_official_group(otid, "Escalated", 0,
+                                                    NULL, NULL, -1);
+                pq_sync_official(otid);
+                GrievanceNode *rep = ll_find_official(otid);
+                int esc_pri = rep ? rep->priority : PRIORITY_EMERGENCY;
+                hist_push(otid, "Auto-Escalated (Day Threshold)", "System");
+                {
+                    char logbuf[256];
+                    snprintf(logbuf, sizeof(logbuf),
+                             "OFF-%d Auto-Escalated (%d citizen ticket(s) synced) to Priority %d%% at Day %d",
+                             otid, synced, esc_pri, max_days);
+                    append_master_record("SLA_AUTO_ESCALATE", "System", otid, logbuf);
+                }
+                printf("  [ALERT] OFF-%d auto-escalated at Day %d (%d citizen ticket(s) synced, Priority %d%%)\n",
+                       otid, max_days, synced, esc_pri);
+                esc_count += synced;
+            } else {
+                pq_sync_official(otid);
+            }
         }
         save_all();
         {
             char logbuf[128];
             snprintf(logbuf, sizeof(logbuf),
-                     "SLA Cycle (+1 Day) completed; newly escalated: %d", esc_count);
+                     "SLA Cycle (+1 Day) completed; newly escalated citizen tickets: %d", esc_count);
             append_master_record("SLA_CYCLE_CHECK", "Admin", esc_count, logbuf);
         }
-        printf("  SLA review complete. Newly escalated tickets: %d\n", esc_count);
+        printf("  SLA review complete. Newly escalated citizen tickets: %d\n", esc_count);
     }
 }
 

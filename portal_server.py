@@ -22,6 +22,7 @@ FILE_OFFICIALS = os.path.join(BASE_DIR, "officials.txt")
 FILE_GRIEVANCES = os.path.join(BASE_DIR, "grievances.txt")
 FILE_HISTORY = os.path.join(BASE_DIR, "history.txt")
 FILE_MASTER_LOG = os.path.join(BASE_DIR, "panchayat_records.txt")
+FILE_DEVICE_KEY = os.path.join(BASE_DIR, "admin_device.key")
 FILE_INDEX = os.path.join(BASE_DIR, "index.html")
 
 IO_LOCK = threading.Lock()
@@ -40,7 +41,7 @@ def sanitize_pipes(text):
     """Replace pipe separators and newlines so record lines stay single-line."""
     if text is None:
         return ""
-    return str(text).replace("|", "-").replace("\r", " ").replace("\n", " ").strip()
+    return str(text).replace("|", "/").replace("\r", " ").replace("\n", " ").strip()
 
 
 def now_ts():
@@ -129,22 +130,70 @@ def load_folder_state():
 
     grievances = []
     next_ticket_id = 1001
+    next_official_case_id = 501
+    is_dual_format = False
     if os.path.exists(FILE_GRIEVANCES):
         with open(FILE_GRIEVANCES, "r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 s = line.rstrip("\r\n")
                 if not s or s.startswith("#"):
-                    if s.startswith("# NEXT_TICKET_ID:"):
+                    if s.startswith("# NEXT_CITIZEN_TICKET_ID:"):
                         try:
                             next_ticket_id = int(s.split(":", 1)[1].strip())
                         except ValueError:
                             pass
+                    elif s.startswith("# NEXT_OFFICIAL_CASE_ID:"):
+                        try:
+                            next_official_case_id = int(s.split(":", 1)[1].strip())
+                        except ValueError:
+                            pass
+                    elif s.startswith("# NEXT_TICKET_ID:"):
+                        try:
+                            next_ticket_id = int(s.split(":", 1)[1].strip())
+                        except ValueError:
+                            pass
+                    elif s.startswith("# citizen_ticket_id|official_ticket_id|"):
+                        is_dual_format = True
                     continue
                 parts = s.split("|")
-                if len(parts) >= 13:
+                if (is_dual_format and len(parts) >= 14) or len(parts) >= 16:
+                    ctid = int(parts[0])
+                    otid = int(parts[1])
+                    haz = int(parts[5]) != 0
+                    sev = int(parts[16]) if len(parts) > 16 and parts[16].isdigit() else (100 if haz else 50)
+                    pop = int(parts[17]) if len(parts) > 17 and parts[17].isdigit() else (400 if haz else 150)
+                    rec = int(parts[18]) if len(parts) > 18 and parts[18].isdigit() else 1
+                    grievances.append({
+                        "ticket_id": ctid,
+                        "citizen_ticket_id": ctid,
+                        "official_ticket_id": otid,
+                        "citizen_id": int(parts[2]),
+                        "village_id": int(parts[3]),
+                        "dept_id": int(parts[4]),
+                        "is_hazard": haz,
+                        "priority": int(parts[6]),
+                        "days_pending": int(parts[7]),
+                        "assigned_official_id": int(parts[8]),
+                        "status": parts[9],
+                        "submitted_at": parts[10],
+                        "resolved_at": parts[11],
+                        "rating": int(parts[12]) if parts[12] else 0,
+                        "description": parts[13],
+                        "remarks": parts[14] if len(parts) > 14 else "",
+                        "feedback": parts[15] if len(parts) > 15 else "",
+                        "severity": sev,
+                        "affected_population": pop,
+                        "recurrence_count": rec,
+                    })
+                    next_ticket_id = max(next_ticket_id, ctid + 1)
+                    next_official_case_id = max(next_official_case_id, otid + 1)
+                elif len(parts) >= 13:
                     tid = int(parts[0])
+                    otid = 500 + (tid - 1000)
                     grievances.append({
                         "ticket_id": tid,
+                        "citizen_ticket_id": tid,
+                        "official_ticket_id": otid,
                         "citizen_id": int(parts[1]),
                         "village_id": int(parts[2]),
                         "dept_id": int(parts[3]),
@@ -155,12 +204,13 @@ def load_folder_state():
                         "status": parts[8],
                         "submitted_at": parts[9],
                         "resolved_at": parts[10],
-                        "rating": int(parts[11]),
+                        "rating": int(parts[11]) if parts[11] else 0,
                         "description": parts[12],
                         "remarks": parts[13] if len(parts) > 13 else "",
                         "feedback": parts[14] if len(parts) > 14 else "",
                     })
                     next_ticket_id = max(next_ticket_id, tid + 1)
+                    next_official_case_id = max(next_official_case_id, otid + 1)
 
     history = []
     if os.path.exists(FILE_HISTORY):
@@ -179,22 +229,93 @@ def load_folder_state():
                     })
 
     ensure_master_log()
-    master_lines = 0
+    master_records = []
     if os.path.exists(FILE_MASTER_LOG):
         with open(FILE_MASTER_LOG, "r", encoding="utf-8", errors="replace") as fh:
-            master_lines = sum(1 for ln in fh if ln.strip() and not ln.startswith("#"))
+            for ln in fh:
+                s = ln.rstrip("\r\n")
+                if not s.strip() or s.lstrip().startswith("#"):
+                    continue
+                parts = [p.strip() for p in s.split("|", 5)]
+                if len(parts) >= 6:
+                    master_records.append({
+                        "timestamp": parts[0],
+                        "source": parts[1],
+                        "recordType": parts[2],
+                        "refId": parts[3],
+                        "actor": parts[4],
+                        "details": parts[5],
+                    })
+                else:
+                    master_records.append({
+                        "timestamp": "",
+                        "source": "FILE",
+                        "recordType": "RAW",
+                        "refId": "-",
+                        "actor": "System",
+                        "details": s,
+                    })
+
+    file_stats = [
+        {
+            "file": "citizens.txt",
+            "role": "Citizen Registry",
+            "rows": len(citizens),
+            "exists": os.path.exists(FILE_CITIZENS),
+            "bytes": os.path.getsize(FILE_CITIZENS) if os.path.exists(FILE_CITIZENS) else 0,
+        },
+        {
+            "file": "officials.txt",
+            "role": "Official Accounts Database",
+            "rows": len(officials),
+            "exists": os.path.exists(FILE_OFFICIALS),
+            "bytes": os.path.getsize(FILE_OFFICIALS) if os.path.exists(FILE_OFFICIALS) else 0,
+        },
+        {
+            "file": "grievances.txt",
+            "role": "Grievances & Tickets Ledger",
+            "rows": len(grievances),
+            "exists": os.path.exists(FILE_GRIEVANCES),
+            "bytes": os.path.getsize(FILE_GRIEVANCES) if os.path.exists(FILE_GRIEVANCES) else 0,
+        },
+        {
+            "file": "history.txt",
+            "role": "Audit Action History",
+            "rows": len(history),
+            "exists": os.path.exists(FILE_HISTORY),
+            "bytes": os.path.getsize(FILE_HISTORY) if os.path.exists(FILE_HISTORY) else 0,
+        },
+        {
+            "file": "panchayat_records.txt",
+            "role": "Append-Only Master Record Log",
+            "rows": len(master_records),
+            "exists": os.path.exists(FILE_MASTER_LOG),
+            "bytes": os.path.getsize(FILE_MASTER_LOG) if os.path.exists(FILE_MASTER_LOG) else 0,
+        },
+        {
+            "file": "admin_device.key",
+            "role": "Hardware Admin Device Key",
+            "rows": 1 if os.path.exists(FILE_DEVICE_KEY) else 0,
+            "exists": os.path.exists(FILE_DEVICE_KEY),
+            "bytes": os.path.getsize(FILE_DEVICE_KEY) if os.path.exists(FILE_DEVICE_KEY) else 0,
+        },
+    ]
 
     return {
         "connected": True,
-        "hasData": len(grievances) > 0 or len(citizens) > 0,
+        "hasData": len(grievances) > 0 or len(citizens) > 0 or len(officials) > 0,
         "citizens": citizens,
         "officials": officials,
         "grievances": grievances,
         "history": history,
+        "masterRecords": master_records,
+        "fileStats": file_stats,
+        "adminKeyBound": os.path.exists(FILE_DEVICE_KEY),
         "nextTicketId": next_ticket_id,
+        "nextOfficialCaseId": next_official_case_id,
         "nextCitizenId": next_citizen_id,
         "nextOfficialId": next_official_id,
-        "masterEntriesCount": master_lines,
+        "masterEntriesCount": len(master_records),
     }
 
 
@@ -207,6 +328,7 @@ def write_folder_snapshot(snapshot):
     next_cit = int(snapshot.get("nextCitizenId", len(citizens) + 1))
     next_off = int(snapshot.get("nextOfficialId", 101 + len(officials)))
     next_tkt = int(snapshot.get("nextTicketId", 1001 + len(grievances)))
+    next_case = int(snapshot.get("nextOfficialCaseId", 501 + len(grievances)))
 
     with open(FILE_CITIZENS, "w", encoding="utf-8") as fh:
         fh.write("# CITIZEN REGISTRY\n")
@@ -233,26 +355,32 @@ def write_folder_snapshot(snapshot):
             )
 
     with open(FILE_GRIEVANCES, "w", encoding="utf-8") as fh:
-        fh.write("# GRIEVANCES DATABASE\n")
-        fh.write(f"# NEXT_TICKET_ID: {next_tkt}\n")
+        fh.write("# GRIEVANCES DATABASE (Dual Ticket ID Architecture)\n")
+        fh.write(f"# NEXT_CITIZEN_TICKET_ID: {next_tkt}\n")
+        fh.write(f"# NEXT_OFFICIAL_CASE_ID: {next_case}\n")
         fh.write(
-            "# ticket_id|citizen_id|village_id|dept_id|is_hazard|priority|"
-            "days_pending|assigned_official_id|status|submitted_at|resolved_at|"
-            "rating|description|remarks|feedback\n"
+            "# citizen_ticket_id|official_ticket_id|citizen_id|village_id|dept_id|is_hazard|"
+            "priority|days_pending|assigned_official_id|status|submitted_at|resolved_at|"
+            "rating|description|remarks|feedback|severity|affected_population|recurrence_count\n"
         )
         for g in grievances:
+            ctid = int(g.get("citizen_ticket_id") or g["ticket_id"])
+            otid = int(g.get("official_ticket_id") or (500 + (ctid - 1000)))
             haz = 1 if g.get("is_hazard") else 0
             aoid = g.get("assigned_official_id", -1)
             aoid = -1 if aoid is None else int(aoid)
+            sev = int(g.get("severity") or (100 if haz else 50))
+            pop = int(g.get("affected_population") or (400 if haz else 150))
+            rec = int(g.get("recurrence_count") or 1)
             fh.write(
-                f"{int(g['ticket_id'])}|{int(g['citizen_id'])}|{int(g['village_id'])}|"
+                f"{ctid}|{otid}|{int(g['citizen_id'])}|{int(g['village_id'])}|"
                 f"{int(g['dept_id'])}|{haz}|{int(g['priority'])}|{int(g['days_pending'])}|"
                 f"{aoid}|{sanitize_pipes(g['status'])}|"
                 f"{sanitize_pipes(g.get('submitted_at', ''))}|"
                 f"{sanitize_pipes(g.get('resolved_at', ''))}|{int(g.get('rating', 0))}|"
                 f"{sanitize_pipes(g.get('description', ''))}|"
                 f"{sanitize_pipes(g.get('remarks', ''))}|"
-                f"{sanitize_pipes(g.get('feedback', ''))}\n"
+                f"{sanitize_pipes(g.get('feedback', ''))}|{sev}|{pop}|{rec}\n"
             )
 
     with open(FILE_HISTORY, "w", encoding="utf-8") as fh:
@@ -298,6 +426,11 @@ class PortalHandler(BaseHTTPRequestHandler):
             "/index.html": ("index.html", "text/html; charset=utf-8"),
             "/styles.css": ("styles.css", "text/css; charset=utf-8"),
             "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+            "/citizens.txt": ("citizens.txt", "text/plain; charset=utf-8"),
+            "/officials.txt": ("officials.txt", "text/plain; charset=utf-8"),
+            "/grievances.txt": ("grievances.txt", "text/plain; charset=utf-8"),
+            "/history.txt": ("history.txt", "text/plain; charset=utf-8"),
+            "/panchayat_records.txt": ("panchayat_records.txt", "text/plain; charset=utf-8"),
         }
         if path in static_routes:
             fname, mime = static_routes[path]
