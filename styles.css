@@ -214,6 +214,9 @@ body{
 }
 .portal-user-title{font-family:var(--serif);font-size:1.12rem;font-weight:700;color:var(--accent2);}
 .portal-user-meta{font-size:.79rem;color:var(--muted);margin-top:2px;}
+.portal-topbar-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+.profile-status-active{color:var(--green);font-weight:700;font-size:.82rem;margin-left:8px;}
+.profile-status-deactivated{color:var(--red);font-weight:700;font-size:.82rem;margin-left:8px;}
 
 /* Sticky Admin Sub-navigation */
 .adm-subnav{
@@ -499,28 +502,15 @@ textarea{resize:vertical;min-height:78px;}
   box-shadow:0 3px 10px rgba(27,67,50,.22);
 }
 
-/* ═══════════════════════════ ADMIN DATABASE INSPECTOR ═══════════════════════════ */
-.db-grid{
-  display:grid;grid-template-columns:repeat(auto-fill,minmax(265px,1fr));gap:12px;
-  margin-bottom:14px;
-}
-.db-card{
-  background:var(--surface);border:1px solid var(--border2);
-  border-radius:var(--radius);padding:13px 15px;box-shadow:var(--shadow-sm);
-  display:flex;flex-direction:column;gap:6px;
-}
-.db-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;}
-.db-card-file{font-family:var(--mono);font-size:.82rem;font-weight:700;color:var(--accent2);}
-.db-card-meta{font-size:.76rem;color:var(--muted);}
-.txt-preview-box{
-  margin-top:12px;padding:14px;border-radius:var(--radius);
-  background:#faf6ee;border:1px solid var(--border2);
-}
-.txt-preview-pre{
-  font-family:var(--mono);font-size:.75rem;line-height:1.5;color:var(--text);
-  max-height:280px;overflow:auto;white-space:pre;margin-top:8px;
-  padding:10px;background:var(--surface);border:1px solid var(--border);border-radius:6px;
-}
+/* ═══════════════════════════ ESCALATED QUEUE & HAZARD BADGES ═══════════════════════════ */
+.esc-panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:20px 0 10px;}
+.esc-panel-head .section-head{margin:0;}
+.esc-tbl-card{border-color:#fca5a5;background:linear-gradient(180deg,#fffdfb,#fef7f6);}
+.esc-row-click{cursor:pointer;}
+.esc-row-click:hover td{background:#fee2e2 !important;}
+.hazard-badge-yes{display:inline-block;padding:2px 8px;border-radius:99px;font-size:.71rem;font-weight:700;background:#fee2e2;color:#b91c1c;border:1px solid #fca5a5;white-space:nowrap;}
+.hazard-badge-no{display:inline-block;padding:2px 8px;border-radius:99px;font-size:.71rem;font-weight:600;background:var(--surface2);color:var(--muted);border:1px solid var(--border);white-space:nowrap;}
+.hbadge-hazard{background:#fee2e2;color:#991b1b;border-color:#fca5a5;}
 
 /* ═══════════════════════════ RESPONSIVE BREAKPOINTS ═══════════════════════════ */
 @media (max-width:900px){

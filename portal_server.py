@@ -159,9 +159,10 @@ def load_folder_state():
                 if (is_dual_format and len(parts) >= 14) or len(parts) >= 16:
                     ctid = int(parts[0])
                     otid = int(parts[1])
-                    haz = int(parts[5]) != 0
-                    sev = int(parts[16]) if len(parts) > 16 and parts[16].isdigit() else (100 if haz else 50)
-                    pop = int(parts[17]) if len(parts) > 17 and parts[17].isdigit() else (400 if haz else 150)
+                    pri_val = int(parts[6])
+                    haz = pri_val >= 75
+                    sev = int(parts[16]) if len(parts) > 16 and parts[16].isdigit() else (100 if (int(parts[5]) != 0 or haz) else 50)
+                    pop = int(parts[17]) if len(parts) > 17 and parts[17].isdigit() else (950 if haz else 150)
                     rec = int(parts[18]) if len(parts) > 18 and parts[18].isdigit() else 1
                     grievances.append({
                         "ticket_id": ctid,
@@ -171,7 +172,7 @@ def load_folder_state():
                         "village_id": int(parts[3]),
                         "dept_id": int(parts[4]),
                         "is_hazard": haz,
-                        "priority": int(parts[6]),
+                        "priority": pri_val,
                         "days_pending": int(parts[7]),
                         "assigned_official_id": int(parts[8]),
                         "status": parts[9],
@@ -366,12 +367,13 @@ def write_folder_snapshot(snapshot):
         for g in grievances:
             ctid = int(g.get("citizen_ticket_id") or g["ticket_id"])
             otid = int(g.get("official_ticket_id") or (500 + (ctid - 1000)))
-            haz = 1 if g.get("is_hazard") else 0
+            pri_val = int(g.get("priority") or 0)
+            haz = 1 if pri_val >= 75 else 0
             aoid = g.get("assigned_official_id", -1)
             aoid = -1 if aoid is None else int(aoid)
             sev = int(g.get("severity") or (100 if haz else 50))
-            pop = int(g.get("affected_population") or (400 if haz else 150))
-            rec = int(g.get("recurrence_count") or 1)
+            pop = int(g.get("affected_population") or (950 if haz else 150))
+            rec = int(g.get("recurrence_count") or (2 if haz else 1))
             fh.write(
                 f"{ctid}|{otid}|{int(g['citizen_id'])}|{int(g['village_id'])}|"
                 f"{int(g['dept_id'])}|{haz}|{int(g['priority'])}|{int(g['days_pending'])}|"

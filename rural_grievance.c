@@ -95,13 +95,14 @@
 #define TICKET_ID_START      1001
 #define OFFICIAL_ID_START    501
 
-#define PRIORITY_EMERGENCY   75     /* 75%-100% = Critical / High-Priority */
-#define PRIORITY_NORMAL      35
-#define SEV_LOW              25
-#define SEV_MEDIUM           50
-#define SEV_HIGH             75
-#define SEV_CRITICAL         100
-#define ESCALATION_THRESHOLD 7      /* days_pending >= this → auto-escalate */
+#define PRIORITY_EMERGENCY          75     /* >= 75% priority score triggers Hazard & Critical tier */
+#define PRIORITY_NORMAL             35
+#define SEV_LOW                     25
+#define SEV_MEDIUM                  50
+#define SEV_HIGH                    75
+#define SEV_CRITICAL                100
+#define HAZARD_ESCALATION_THRESHOLD 3      /* days_pending >= 3 for Hazard (priority >= 75%) */
+#define ESCALATION_THRESHOLD        7      /* days_pending >= 7 for Standard (priority < 75%) */
 
 /* File names (Plain text persistence) */
 #define FILE_CITIZENS        "citizens.txt"
@@ -1320,7 +1321,7 @@ static GrievanceNode *ll_append(int citizen_tid, int official_tid,
     node->citizen_id           = citizen_id;
     node->village_id           = village_id;
     node->dept_id              = dept_id;
-    node->is_hazard            = is_hazard;
+    node->is_hazard            = (priority >= PRIORITY_EMERGENCY) ? 1 : (is_hazard ? 1 : 0);
     node->severity             = is_hazard ? SEV_CRITICAL : SEV_MEDIUM;
     node->affected_population  = 150;
     node->recurrence_count     = 1;
@@ -1446,12 +1447,12 @@ static int ll_sync_official_group(int official_tid, const char *status,
             strcmp(cur->status, "Resolved") != 0) {
             if (status && status[0]) ll_set_status(cur, status);
             if (status && strcmp(status, "Escalated") == 0) {
-                cur->severity  = SEV_CRITICAL;
-                cur->is_hazard = 1;
+                cur->severity = SEV_CRITICAL;
             }
             if (new_priority > 0) {
                 cur->priority = new_priority;
             }
+            cur->is_hazard = (cur->priority >= PRIORITY_EMERGENCY) ? 1 : 0;
             if (remarks && remarks[0]) {
                 strncpy(cur->remarks, remarks, MAX_REMARKS - 1);
                 cur->remarks[MAX_REMARKS - 1] = '\0';
@@ -1483,6 +1484,7 @@ static void ll_print_one(const GrievanceNode *g) {
     printf("  Affected Pop.     : %d | Recurrences: %d\n",
            g->affected_population, g->recurrence_count);
     printf("  Priority Score    : %d%%\n",  g->priority);
+    printf("  Flag              : %s\n",   g->is_hazard ? "HAZARD (Priority >= 75%)" : "Standard (< 75%)");
     printf("  Days Pending      : %d\n",   g->days_pending);
     printf("  Status            : %s\n",   g->status);
     printf("  Description       : %s\n",   g->description);
@@ -1512,13 +1514,12 @@ static void ll_print_official_case(int official_tid) {
         printf("  Official Case OFF-%d not found.\n", official_tid);
         return;
     }
-    int total_pet = 0, any_hazard = 0, max_pri = rep->priority, max_days = rep->days_pending;
+    int total_pet = 0, max_pri = rep->priority, max_days = rep->days_pending;
     char linked[256];
     GrievanceNode *cur = ledger_head;
     while (cur) {
         if (cur->official_ticket_id == official_tid) {
             total_pet++;
-            if (cur->is_hazard) any_hazard = 1;
             if (cur->priority > max_pri) max_pri = cur->priority;
             if (cur->days_pending > max_days) max_days = cur->days_pending;
         }
@@ -1532,8 +1533,8 @@ static void ll_print_official_case(int official_tid) {
     printf("  Linked Ticket IDs : %s\n", linked);
     printf("  Village           : %s\n", villages[rep->village_id]);
     printf("  Department        : %s\n", departments[rep->dept_id]);
-    printf("  Hazard Flag       : %s\n", any_hazard ? "YES (Life-Safety Escalated)" : "No");
-    printf("  Case Priority     : %d\n", max_pri);
+    printf("  Hazard Flag       : %s\n", (max_pri >= PRIORITY_EMERGENCY) ? "YES (Priority >= 75%)" : "No (< 75%)");
+    printf("  Case Priority     : %d%%\n", max_pri);
     printf("  Days Pending (Max): %d\n", max_days);
     printf("  Case Status       : %s\n", rep->status);
     if (rep->remarks[0])
@@ -1697,13 +1698,13 @@ static void pq_sync_official(int off_tid) {
     if (count > 0 && rep) {
         if (count > max_rec) max_rec = count;
         int cohort_score = compute_priority_score(max_sev, max_pop, max_rec, max_days);
-        /* Keep cohort priority & components synchronized across active siblings */
+        /* Keep cohort priority & >=75% hazard flag synchronized across active siblings */
         cur = ledger_head;
         while (cur) {
             if (cur->official_ticket_id == off_tid &&
                 strcmp(cur->status, "Resolved") != 0) {
-                cur->priority = cohort_score;
-                if (max_sev >= SEV_CRITICAL) cur->is_hazard = 1;
+                cur->priority  = cohort_score;
+                cur->is_hazard = (cohort_score >= PRIORITY_EMERGENCY) ? 1 : 0;
             }
             cur = cur->next;
         }
@@ -1734,6 +1735,44 @@ static void pq_display(void) {
                cids);
         cur = cur->next;
     }
+}
+
+static void print_unresolved_escalated_list(int filter_dept) {
+    printf("\n  UNRESOLVED ESCALATED PROBLEMS (Sorted by Priority %% DESC):\n");
+    PQNode *cur = pq_front;
+    int found = 0, rank = 1;
+    printf("  %-4s %-8s %-11s %-14s %-4s %-7s %-4s %-5s %-4s %-4s %-4s %s\n",
+           "Rank", "CaseID", "Village", "Department", "Pri%", "Hazard", "Sev", "Pop", "Rec", "Rpt", "Day", "Tickets");
+    print_line('-', 94);
+    while (cur) {
+        GrievanceNode *g = cur->ref;
+        int match = (filter_dept == -1 || g->dept_id == filter_dept);
+        if (match && strcmp(g->status, "Escalated") == 0 && strcmp(g->status, "Resolved") != 0) {
+            char cids[36], oidbuf[16];
+            snprintf(oidbuf, sizeof(oidbuf), "OFF-%d", cur->official_ticket_id);
+            ll_format_linked_citizens(cur->official_ticket_id, cids, (int)sizeof(cids), 1);
+            int sev = normalize_severity(g->severity, g->is_hazard);
+            int pop = g->affected_population > 0 ? g->affected_population : 150;
+            int rec = g->recurrence_count > 0 ? g->recurrence_count : 1;
+            if (cur->petitioner_count > rec) rec = cur->petitioner_count;
+            printf("  %-4d %-8s %-11.11s %-14.14s %3d%% %-7s %-4d %-5d %-4d %-4d %-4d %s\n",
+                   rank++, oidbuf,
+                   villages[g->village_id],
+                   departments[g->dept_id],
+                   cur->priority,
+                   (cur->priority >= PRIORITY_EMERGENCY) ? "YES>=75" : "No",
+                   sev, pop, rec,
+                   cur->petitioner_count,
+                   cur->days_pending,
+                   cids);
+            found = 1;
+        }
+        cur = cur->next;
+    }
+    if (!found) {
+        printf("  [No unresolved escalated problems — resolved cases are excluded]\n");
+    }
+    print_line('-', 94);
 }
 
 static void pq_free(void) {
@@ -1932,6 +1971,7 @@ static void load_grievances(void) {
         if (nf <= 16) {
             pri = compute_priority_score(sev, pop, rec, days);
         }
+        haz = (pri >= PRIORITY_EMERGENCY) ? 1 : 0;
 
         if (vid < 0 || vid >= NUM_VILLAGES || did < 0 || did >= NUM_DEPARTMENTS) continue;
         if (ctid >= next_citizen_ticket_id)  next_citizen_ticket_id  = ctid + 1;
@@ -2206,14 +2246,14 @@ static void seed_initial_data(void) {
         int rating; const char *feedback;
     } seeds[] = {
         { 1,1,1,1,10, 9,101,"High-tension live wire fallen across school road. Severe electrocution risk.","Escalated","Sent to divisional lineman team for pole isolation.","2026-11-19 09:15:12","",0,""},
-        { 2,2,0,0, 5, 8,102,"Community handpump broken near Ward 3. 300 families without drinking water.","Pending","Spare cylinder indented from block store.","2026-11-20 10:30:00","",0,""},
-        { 3,3,2,1,10, 4,103,"Large pothole filled with stagnant water blocking ambulance route to PHC.","In Progress","Road crew dispatched with bitumen mix. ETA 2 days.","2026-11-24 11:20:45","",0,""},
+        { 2,2,0,0, 5, 6,102,"Community handpump broken near Ward 3. 300 families without drinking water.","Pending","Spare cylinder indented from block store.","2026-11-22 10:30:00","",0,""},
+        { 3,3,2,1,10, 2,103,"Large pothole filled with stagnant water blocking ambulance route to PHC.","In Progress","Road crew dispatched with bitumen mix. ETA 2 days.","2026-11-26 11:20:45","",0,""},
         { 4,4,4,0, 5, 2,105,"MNREGA October wages not credited for 45 registered labourers.","Pending","Muster roll audit queued at Block Welfare Desk.","2026-11-26 14:05:18","",0,""},
         { 5,5,3,0, 5, 5,104,"Open storm drain overflowing beside Government Primary School.","Pending","Sanitation squad scheduled for silt clearance.","2026-11-23 08:50:10","",0,""},
         { 1,1,1,0, 5, 0,101,"All street lights on main bazaar road non-functional for 5 nights.","Resolved","Relay switch and fuse replaced; full stretch restored.","2026-11-18 16:10:00","2026-11-20 17:15:12",4,"Fixed quickly, good work!"},
         { 7,4,0,1,10, 1,106,"Tap water appears brown and contaminated near Harijan Basti.","Pending","Water sample collected for orthotolidine lab check.","2026-11-27 09:40:22","",0,""},
         { 6,1,2,1,10,10,103,"Culvert bridge slab cracked near grain mandi; tractors cannot cross safely.","Escalated","Barricades placed; PWD structural engineer alerted.","2026-11-18 07:45:00","",0,""},
-        { 8,2,3,1,10, 3,104,"Choked sewer chamber overflowing behind sub-health centre.","In Progress","Suction tanker and disinfectant spray crew active on site.","2026-11-25 12:15:30","",0,""},
+        { 8,2,3,1,10, 2,104,"Choked sewer chamber overflowing behind sub-health centre.","In Progress","Suction tanker and disinfectant spray crew active on site.","2026-11-26 12:15:30","",0,""},
         { 9,3,1,0, 5, 6,101,"Severe voltage fluctuation damaging agricultural irrigation tube-well motors.","In Progress","Load balancer tap inspection underway at 63kVA unit.","2026-11-22 15:40:00","",0,""},
         {10,5,2,0,10, 7,103,"Link road shoulder washed out near bus stand creating steep drop.","Escalated","Retaining stone pitching approved; urgent repair active.","2026-11-21 10:12:05","",0,""},
         {11,4,1,1,10, 2,101,"Sparking feeder transformer leaking hot oil outside Anganwadi gate.","In Progress","Feeder isolated; oil seal gasket replacement started.","2026-11-26 11:05:44","",0,""},
@@ -2231,7 +2271,7 @@ static void seed_initial_data(void) {
         { 1,5,4,0, 5, 0,105,"MNREGA job-card renewal batch pending for Ward 2 agricultural workers.","Resolved","19 renewed job cards issued and verified at Panchayat Kendra.","2026-11-18 14:50:00","2026-11-22 15:25:00",0,""},
         {16,1,4,0, 5, 3,111,"Maternity benefit disbursement delayed for 9 registered mothers in Rampur.","In Progress","PFMS bank account validation cleared for 7 beneficiaries.","2026-11-25 10:15:00","",0,""},
         {17,2,2,0, 5, 2,113,"Broken speed-breaker slabs near Sitapur High School entrance.","Pending","Bitumen patch estimate prepared by junior engineer.","2026-11-26 09:05:00","",0,""},
-        {18,3,0,1,10, 4,112,"Main chlorinator dosing pump failed at Gopalpur overhead reservoir.","In Progress","Emergency manual dosing running; standby pump dispatched.","2026-11-24 13:20:00","",0,""},
+        {18,3,0,1,10, 2,112,"Main chlorinator dosing pump failed at Gopalpur overhead reservoir.","In Progress","Emergency manual dosing running; standby pump dispatched.","2026-11-26 13:20:00","",0,""},
         {19,3,4,0,10, 8,116,"Crop insurance hailstorm loss survey pending for 18 marginal farmers.","Escalated","Revenue-agriculture joint verification team mobilized.","2026-11-20 11:45:00","",0,""},
         {20,4,3,1,10, 7,110,"Dead livestock carcass disposal pit flooded near Krishnapur eastern bund.","Escalated","Sanitation team with lime & earthmover deployed urgently.","2026-11-21 14:10:00","",0,""},
         {21,5,1,1,10, 1,109,"Snapped service drop cable sparking above Balipur ration shop roof.","Pending","Lineman alerted for morning shutoff and cable replacement.","2026-11-27 16:05:00","",0,""},
@@ -2268,9 +2308,9 @@ static void seed_initial_data(void) {
         /* ── Co-petitioner Seed Records demonstrating Consolidated Official Cases ── */
         {22,1,1,1,10, 8,101,"Fallen 11kV conductor also blocking school bus lane in Rampur East.","Escalated","Sent to divisional lineman team for pole isolation.","2026-11-20 08:45:00","",0,""},
         {23,1,1,0,10, 7,101,"40 Ward 1 homes without power from the same snapped high-tension wire.","Escalated","Sent to divisional lineman team for pole isolation.","2026-11-21 09:10:00","",0,""},
-        {24,2,0,0, 5, 7,102,"Ward 3 families walking 1.5km for drinking water while handpump sits broken.","Pending","Spare cylinder indented from block store.","2026-11-21 11:00:00","",0,""},
-        {25,2,0,0, 5, 6,102,"Primary school kitchen also lacks drinking water from broken Ward 3 pump.","Pending","Spare cylinder indented from block store.","2026-11-22 10:15:00","",0,""},
-        {26,3,2,0,10, 3,103,"Ambulance vans and two-wheelers stuck in flooded trench near PHC gate.","In Progress","Road crew dispatched with bitumen mix. ETA 2 days.","2026-11-25 14:20:00","",0,""},
+        {24,2,0,0, 5, 5,102,"Ward 3 families walking 1.5km for drinking water while handpump sits broken.","Pending","Spare cylinder indented from block store.","2026-11-23 11:00:00","",0,""},
+        {25,2,0,0, 5, 4,102,"Primary school kitchen also lacks drinking water from broken Ward 3 pump.","Pending","Spare cylinder indented from block store.","2026-11-24 10:15:00","",0,""},
+        {26,3,2,0,10, 1,103,"Ambulance vans and two-wheelers stuck in flooded trench near PHC gate.","In Progress","Road crew dispatched with bitumen mix. ETA 2 days.","2026-11-27 14:20:00","",0,""},
         {30,2,2,0, 5, 0,103,"School auto-rickshaws also getting stuck in potholes along Panchayat Bhavan approach lane.","Resolved","200m gravel compaction and roller levelling completed.","2026-11-14 11:05:00","2026-11-17 16:40:00",4,"Approach lane leveled well, school autos run smoothly now."}
     };
     int n_seeds = (int)(sizeof(seeds) / sizeof(seeds[0]));
@@ -2296,15 +2336,17 @@ static void seed_initial_data(void) {
             otid = next_official_ticket_id++;
         }
 
-        int sev = seeds[i].haz ? SEV_CRITICAL : (seeds[i].pri >= 10 ? SEV_HIGH : SEV_MEDIUM);
-        int pop = seeds[i].haz ? 400 : (seeds[i].pri >= 10 ? 300 : 150);
-        int rec = 1;
+        int is_esc_seed = (strcmp(seeds[i].status, "Escalated") == 0);
+        int sev = (seeds[i].haz || is_esc_seed) ? SEV_CRITICAL : (seeds[i].pri >= 10 ? SEV_HIGH : SEV_MEDIUM);
+        int pop = seeds[i].haz ? 950 : (seeds[i].pri >= 10 ? 350 : 150);
+        int rec = seeds[i].haz ? 2 : 1;
         int init_score = compute_priority_score(sev, pop, rec, seeds[i].days);
+        int calc_haz = (init_score >= PRIORITY_EMERGENCY) ? 1 : 0;
 
         GrievanceNode *g = ll_append(
             ctid, otid, seeds[i].cid,
             seeds[i].vid, seeds[i].did,
-            seeds[i].haz, seeds[i].desc,
+            calc_haz, seeds[i].desc,
             init_score);
 
         ll_set_status(g, seeds[i].status);
@@ -2340,15 +2382,49 @@ static void seed_initial_data(void) {
  *  CITIZEN PORTAL
  * ═══════════════════════════════════════════════════════════════ */
 
-/* Find citizen by Aadhaar + phone (login credentials) */
+/* Find citizen by Aadhaar + phone (login credentials; inactive profiles open in read-only mode) */
 static Citizen *citizen_find_by_creds(const char *aadhaar, const char *phone) {
     for (int i = 0; i < citizen_count; i++) {
-        if (citizens[i].active &&
-            strcmp(citizens[i].aadhaar, aadhaar) == 0 &&
+        if (strcmp(citizens[i].aadhaar, aadhaar) == 0 &&
             strcmp(citizens[i].phone,   phone)   == 0)
             return &citizens[i];
     }
     return NULL;
+}
+
+/* Toggle logged-in citizen's own active status from Citizen Profile */
+static void citizen_toggle_self_status(Citizen *cit) {
+    printf("\n");
+    print_subheader("Citizen Profile Activation / Deactivation");
+    printf("  Current Status : %s\n", cit->active ? "Active" : "Deactivated");
+    printf("  %s your profile? (1 = Yes, 0 = Cancel): ",
+           cit->active ? "Deactivate" : "Activate");
+    int confirm = read_int("", 0, 1);
+    if (!confirm) {
+        printf("  [--] Profile status unchanged.\n");
+        return;
+    }
+    cit->active = cit->active ? 0 : 1;
+    save_citizens();
+    hist_push(cit->citizen_id,
+              cit->active ? "Citizen Reactivated by Citizen" : "Citizen Deactivated by Citizen",
+              cit->name);
+    {
+        char logbuf[256];
+        snprintf(logbuf, sizeof(logbuf), "Citizen %s %s self profile",
+                 cit->name, cit->active ? "reactivated" : "deactivated");
+        append_master_record(cit->active ? "CITIZEN_REACTIVATE" : "CITIZEN_DEACTIVATE",
+                             cit->name, cit->citizen_id, logbuf);
+    }
+    printf("  [OK] Citizen #%d profile is now %s.\n",
+           cit->citizen_id, cit->active ? "Active" : "Deactivated");
+}
+
+static int ensure_citizen_active(const Citizen *cit) {
+    if (cit->active) return 1;
+    printf("\n  [!] Your citizen profile is currently Deactivated.\n");
+    printf("      Choose [6] Activate / Deactivate Profile to reactivate first.\n");
+    return 0;
 }
 
 /* Register a new citizen */
@@ -2392,6 +2468,7 @@ static void citizen_register(void) {
 
 /* ── 1. Submit Grievance (Two-Tier Smart Duplicate Guard & Co-Petitioner Link) ── */
 static void citizen_submit(Citizen *cit) {
+    if (!ensure_citizen_active(cit)) return;
     printf("\n");
     print_subheader("Submit New Grievance");
 
@@ -2429,7 +2506,6 @@ static void citizen_submit(Citizen *cit) {
     int sev_ch = read_int("Severity (1=Low/25, 2=Medium/50, 3=High/75, 4=Critical/100): ", 1, 4);
     const int sev_map[] = {SEV_LOW, SEV_MEDIUM, SEV_HIGH, SEV_CRITICAL};
     int sev = sev_map[sev_ch - 1];
-    int haz = (sev >= SEV_CRITICAL) ? 1 : 0;
     int pop = read_int("Affected Population (people, e.g. 1-5000): ", 1, 100000);
     int rec = read_int("Recurrence Count (1=First time .. 4+=Frequent): ", 1, 100);
 
@@ -2440,6 +2516,7 @@ static void citizen_submit(Citizen *cit) {
     int ctid = next_citizen_ticket_id++;
     int otid = 0;
     int pri  = compute_priority_score(sev, pop, rec, 0);
+    int haz  = (pri >= PRIORITY_EMERGENCY) ? 1 : 0;
     int linked_mode = 0;
 
     if (existing_otid > 0 && active_rep) {
@@ -2480,11 +2557,11 @@ static void citizen_submit(Citizen *cit) {
         printf("  Priority Score    : %d%%  (%s)\n", g->priority,
                g->priority >= PRIORITY_EMERGENCY ? "CRITICAL/HIGH" : "Standard");
         printf("  Live Status       : %s\n", g->status);
-        if (haz)
-            printf("  [ALERT] Critical severity updated OFF-%d priority score to %d%%!\n", otid, g->priority);
+        if (g->is_hazard)
+            printf("  [ALERT] Priority %d%% (>= 75%%) declared OFF-%d a HAZARD!\n", g->priority, otid);
         printf("  Submitted At      : %s\n", g->submitted_at);
     } else {
-        hist_push(ctid, "Submitted", cit->name);
+        hist_push(ctid, g->is_hazard ? "Submitted Emergency Hazard" : "Submitted", cit->name);
         printf("\n  ╔══════════════════════════════════════════════════════╗\n");
         printf("  ║  GRIEVANCE SUBMITTED — DUAL RECEIPT                  ║\n");
         printf("  ╚══════════════════════════════════════════════════════╝\n");
@@ -2492,8 +2569,8 @@ static void citizen_submit(Citizen *cit) {
         printf("  Official Case ID  : OFF-%d (Field dispatch work order)\n", otid);
         printf("  Category          : %s\n", departments[did]);
         printf("  Village           : %s\n", villages[vid]);
-        printf("  Priority Score    : %d%%  (Sev:%d Pop:%d Rec:%d)\n",
-               g->priority, g->severity, g->affected_population, g->recurrence_count);
+        printf("  Priority Score    : %d%%  (%s)\n",
+               g->priority, g->is_hazard ? "HAZARD >= 75%" : "Normal < 75%");
         printf("  Status            : Pending\n");
         printf("  Submitted At      : %s\n", g->submitted_at);
     }
@@ -2504,7 +2581,7 @@ static void citizen_submit(Citizen *cit) {
         snprintf(logbuf, sizeof(logbuf),
                  "CT-%d linked to OFF-%d | Petitioners: %d | Village: %s; Dept: %s; Priority: %d (%s); Status: %s; Desc: %s",
                  ctid, otid, total_pet, villages[vid], departments[did], g->priority,
-                 haz ? "Hazard" : "Normal", g->status, desc);
+                 g->is_hazard ? "Hazard" : "Normal", g->status, desc);
         append_master_record(linked_mode ? "GRIEVANCE_CONSOLIDATE" : "GRIEVANCE_SUBMIT",
                              cit->name, ctid, logbuf);
     }
@@ -2561,6 +2638,7 @@ static void citizen_view_mine(Citizen *cit) {
 
 /* ── 4. Reopen Grievance ── */
 static void citizen_reopen(Citizen *cit) {
+    if (!ensure_citizen_active(cit)) return;
     printf("\n");
     print_subheader("Reopen a Resolved Grievance");
     int tid = read_ticket_id("Enter Citizen Ticket ID to reopen (e.g. CT-1006 or 1006): ");
@@ -2588,6 +2666,7 @@ static void citizen_reopen(Citizen *cit) {
     g->recurrence_count = (g->recurrence_count > 0 ? g->recurrence_count : 1) + 1;
     g->severity       = normalize_severity(g->severity, g->is_hazard);
     g->priority       = compute_priority_score(g->severity, g->affected_population, g->recurrence_count, 0);
+    g->is_hazard      = (g->priority >= PRIORITY_EMERGENCY) ? 1 : 0;
     g->rating         = 0;
     g->feedback[0]    = '\0';
     g->resolved_at[0] = '\0';
@@ -2613,6 +2692,7 @@ static void citizen_reopen(Citizen *cit) {
 
 /* ── 5. Give Feedback ── */
 static void citizen_feedback(Citizen *cit) {
+    if (!ensure_citizen_active(cit)) return;
     printf("\n");
     print_subheader("Give Feedback on Resolved Ticket");
     int tid = read_ticket_id("Enter Citizen Ticket ID (e.g. CT-1006 or 1006): ");
@@ -2676,12 +2756,13 @@ static void portal_citizen(void) {
     anim_typewriter(ANSI_BCYAN, "CITIZEN PORTAL -- PUBLIC SERVICE DESK");
 
     static const SidebarItem cit_items[] = {
-        { '1', "Submit Grievance",   NULL },
-        { '2', "Track Grievance",    NULL },
-        { '3', "My Grievances",      NULL },
-        { '4', "Reopen Grievance",   NULL },
-        { '5', "Give Feedback",      NULL },
-        { '0', "Logout",             NULL }
+        { '1', "Submit Grievance",             NULL },
+        { '2', "Track Grievance",              NULL },
+        { '3', "My Grievances",                NULL },
+        { '4', "Reopen Grievance",             NULL },
+        { '5', "Give Feedback",                NULL },
+        { '6', "Activate / Deactivate Profile", NULL },
+        { '0', "Logout",                       NULL }
     };
 
     int key;
@@ -2701,13 +2782,18 @@ static void portal_citizen(void) {
             cur = cur->next;
         }
 
-        char sub[192], ws1[80], ws2[80], ws3[80], ws4[80], ws5[80], st1[40], st2[40];
-        snprintf(sub, sizeof(sub), "Logged in: %s | Aadhaar: %s", cit->name, cit->aadhaar);
-        snprintf(ws1, sizeof(ws1), "Citizen ID   : #%d  |  Phone: %s", cit->citizen_id, cit->phone);
+        char sub[192], ws1[128], ws2[80], ws3[80], ws4[80], ws5[128], st1[40], st2[40];
+        snprintf(sub, sizeof(sub), "Logged in: %s | Aadhaar: %s | %s",
+                 cit->name, cit->aadhaar, cit->active ? "Active" : "Deactivated");
+        snprintf(ws1, sizeof(ws1), "Citizen ID   : #%d  |  Phone: %s  |  Status: %s",
+                 cit->citizen_id, cit->phone, cit->active ? "Active" : "Deactivated");
         snprintf(ws2, sizeof(ws2), "Total Filed  : %d Complaints", mine);
         snprintf(ws3, sizeof(ws3), "Active Cases : %d   |   Resolved: %d", my_act, my_res);
         snprintf(ws4, sizeof(ws4), "Feedback Due : %d Resolved Tickets Unrated", my_unrated);
-        snprintf(ws5, sizeof(ws5), "Note: Co-petitioners auto-link to active Village+Dept Official Cases.");
+        snprintf(ws5, sizeof(ws5), "%s",
+                 cit->active
+                     ? "Note: Co-petitioners auto-link to active Village+Dept Official Cases."
+                     : "[!] Profile Deactivated: Select [6] to activate before filing/reopening.");
         snprintf(st1, sizeof(st1), " Filed: %-4d Act: %-3d", mine, my_act);
         snprintf(st2, sizeof(st2), " Hover Left / Tab");
 
@@ -2737,6 +2823,7 @@ static void portal_citizen(void) {
             case '3': citizen_view_mine(cit); break;
             case '4': citizen_reopen(cit);    save_all_with_spinner("Ticket reopened & saved."); break;
             case '5': citizen_feedback(cit);  save_all_with_spinner("Feedback saved."); break;
+            case '6': citizen_toggle_self_status(cit); break;
             case '0': printf("  " ANSI_GREEN "Logged out safely." ANSI_RESET "\n"); break;
         }
         if (key != '0') press_enter();
@@ -2845,6 +2932,7 @@ static void official_view_assigned(Official *off) {
         printf("  Consolidated Active Cases: %d  (Total Linked Citizen Tickets: %d)\n",
                total_cases, total_reports);
     }
+    print_unresolved_escalated_list(off->dept_assigned);
 }
 
 /* ── 2. View by Priority (Consolidated PQ: Priority DESC, Rpts DESC, Days DESC) ── */
@@ -2879,6 +2967,7 @@ static void official_view_priority(Official *off) {
         cur = cur->next;
     }
     if (!found) printf("  [No active consolidated cases in your department]\n");
+    print_unresolved_escalated_list(off->dept_assigned);
 }
 
 /* ── 3. View Full Consolidated Details of a Case or Citizen Ticket ── */
@@ -3518,6 +3607,7 @@ static void admin_db_maintenance(void) {
         }
         print_line('-', 84);
         printf("  Total Grievance Records Displayed: %d\n", shown);
+        print_unresolved_escalated_list(-1);
     }
     else if (ch == 2) {
         printf("  Confirm full reset? This clears all data! (y/n): ");
@@ -3527,8 +3617,8 @@ static void admin_db_maintenance(void) {
         }
     }
     else if (ch == 3) {
-        /* ── SLA Escalation Check (Consolidated by Official Case ID) ── */
-        printf("\n  [SLA REVIEW] Advancing pending cycle (+1 day) for unresolved tickets...\n");
+        /* ── SLA Escalation Check (3 Days for Hazards >= 75%, 7 Days for Standard) ── */
+        printf("\n  [SLA REVIEW] Advancing pending cycle (+1 day; Hazard SLA=3d, Standard SLA=7d)...\n");
         int esc_count = 0;
         int active_otids[256], n_otids = 0;
         cur = ledger_head;
@@ -3551,35 +3641,40 @@ static void admin_db_maintenance(void) {
 
         for (int i = 0; i < n_otids; i++) {
             int otid = active_otids[i];
-            int max_days = 0, needs_esc = 0;
+            pq_sync_official(otid); /* refresh weighted score & >=75% hazard status after +1 day */
+            int max_days = 0, needs_esc = 0, case_pri = 0, is_haz = 0;
             cur = ledger_head;
             while (cur) {
                 if (cur->official_ticket_id == otid &&
                     strcmp(cur->status, "Resolved") != 0) {
                     if (cur->days_pending > max_days) max_days = cur->days_pending;
+                    if (cur->priority > case_pri) case_pri = cur->priority;
+                    if (cur->is_hazard) is_haz = 1;
                     if (strcmp(cur->status, "Escalated") != 0) needs_esc = 1;
                 }
                 cur = cur->next;
             }
-            if (max_days >= ESCALATION_THRESHOLD && needs_esc) {
+            if (case_pri >= PRIORITY_EMERGENCY) is_haz = 1;
+            int threshold = is_haz ? HAZARD_ESCALATION_THRESHOLD : ESCALATION_THRESHOLD;
+            if (max_days >= threshold && needs_esc) {
                 int synced = ll_sync_official_group(otid, "Escalated", 0,
                                                     NULL, NULL, -1);
                 pq_sync_official(otid);
                 GrievanceNode *rep = ll_find_official(otid);
-                int esc_pri = rep ? rep->priority : PRIORITY_EMERGENCY;
-                hist_push(otid, "Auto-Escalated (Day Threshold)", "System");
+                int esc_pri = rep ? rep->priority : case_pri;
+                const char *sla_lbl = is_haz ? "Auto-Escalated (3-Day Hazard SLA)"
+                                             : "Auto-Escalated (7-Day Standard SLA)";
+                hist_push(otid, sla_lbl, "System");
                 {
                     char logbuf[256];
                     snprintf(logbuf, sizeof(logbuf),
-                             "OFF-%d Auto-Escalated (%d citizen ticket(s) synced) to Priority %d%% at Day %d",
-                             otid, synced, esc_pri, max_days);
+                             "OFF-%d Auto-Escalated via %dd SLA (%d citizen ticket(s) synced) to Priority %d%% at Day %d",
+                             otid, threshold, synced, esc_pri, max_days);
                     append_master_record("SLA_AUTO_ESCALATE", "System", otid, logbuf);
                 }
-                printf("  [ALERT] OFF-%d auto-escalated at Day %d (%d citizen ticket(s) synced, Priority %d%%)\n",
-                       otid, max_days, synced, esc_pri);
+                printf("  [ALERT] OFF-%d auto-escalated (%dd %s SLA) at Day %d (%d synced, Priority %d%%)\n",
+                       otid, threshold, is_haz ? "Hazard" : "Standard", max_days, synced, esc_pri);
                 esc_count += synced;
-            } else {
-                pq_sync_official(otid);
             }
         }
         save_all();
@@ -3653,6 +3748,7 @@ static void admin_analytics(void) {
 
     printf("\n  FIELD DISPATCH PRIORITY QUEUE (Urgent First):\n");
     pq_display();
+    print_unresolved_escalated_list(-1);
 }
 
 /* ── Admin Portal main loop ── */

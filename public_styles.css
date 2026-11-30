@@ -214,6 +214,9 @@ body{
 }
 .portal-user-title{font-family:var(--serif);font-size:1.12rem;font-weight:700;color:var(--accent2);}
 .portal-user-meta{font-size:.79rem;color:var(--muted);margin-top:2px;}
+.portal-topbar-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+.profile-status-active{color:var(--green);font-weight:700;font-size:.82rem;margin-left:8px;}
+.profile-status-deactivated{color:var(--red);font-weight:700;font-size:.82rem;margin-left:8px;}
 
 /* ═══════════════════════════ KPI CARDS ═══════════════════════════ */
 .kpi-grid{
@@ -442,6 +445,7 @@ textarea{resize:vertical;min-height:78px;}
 .mt-12{margin-top:12px;}
 .mt-14{margin-top:14px;}
 .mt-16{margin-top:16px;}
+.mb-14{margin-bottom:14px;}
 .maxw-420{max-width:420px;}
 .tc-center{color:var(--muted);text-align:center;}
 .muted-p{color:var(--muted);}
@@ -467,3 +471,12 @@ textarea{resize:vertical;min-height:78px;}
 @media (prefers-reduced-motion:reduce){
   *{animation-duration:.01ms !important;transition-duration:.01ms !important;scroll-behavior:auto !important;}
 }
+
+/* Unresolved Escalated Panel & Hazard Threshold Badges */
+.esc-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;}
+.esc-tbl-card{border-color:#fca5a5;background:linear-gradient(180deg,#fffbfb 0%,#ffffff 100%);}
+.esc-row-click{cursor:pointer;}
+.esc-row-click:hover td{background:#fef2f2;}
+.hazard-badge-yes{background:#fef2f2;color:#b91c1c;border:1px solid #fca5a5;font-weight:700;}
+.hazard-badge-no{background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;font-weight:600;}
+.hbadge-hazard{background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.32);color:#fff;}

@@ -5,6 +5,9 @@
   const OFFLINE_PUBLIC_META = {
     villages: ['Block HQ', 'Rampur', 'Sitapur', 'Gopalpur', 'Krishnapur', 'Balipur'],
     departments: ['Water Supply', 'Electricity', 'Roads', 'Sanitation', 'Welfare Schemes'],
+    hazard_threshold: 75,
+    hazard_escalation_days: 3,
+    standard_escalation_days: 7,
     stats: { total_tickets: 66, pending: 10, in_progress: 8, escalated: 8, resolved_tickets: 40, citizens: 50 },
     dept_summary: [
       { total: 14, pending: 6, in_progress: 1, escalated: 0, resolved: 7, avg_rating: 4.4 },
@@ -20,6 +23,14 @@
       { total: 14, active: 6 },
       { total: 11, active: 4 },
       { total: 12, active: 4 }
+    ],
+    escalated_cases: [
+      { official_ticket_id: 501, linked_ticket_ids: [1001, 1061, 1062], village: 'Rampur', department: 'Electricity', priority: 87, is_hazard: true, severity: 100, affected_population: 950, recurrence_count: 3, petitioner_count: 3, days_pending: 9, status: 'Escalated', remarks: 'Sent to divisional lineman team for pole isolation.' },
+      { official_ticket_id: 508, linked_ticket_ids: [1008], village: 'Rampur', department: 'Roads', priority: 84, is_hazard: true, severity: 100, affected_population: 950, recurrence_count: 2, petitioner_count: 1, days_pending: 10, status: 'Escalated', remarks: 'Barricades placed; PWD structural engineer alerted.' },
+      { official_ticket_id: 529, linked_ticket_ids: [1029], village: 'Krishnapur', department: 'Sanitation', priority: 81, is_hazard: true, severity: 100, affected_population: 950, recurrence_count: 2, petitioner_count: 1, days_pending: 7, status: 'Escalated', remarks: 'Sanitation team with lime & earthmover deployed urgently.' },
+      { official_ticket_id: 514, linked_ticket_ids: [1014], village: 'Gopalpur', department: 'Sanitation', priority: 61, is_hazard: false, severity: 100, affected_population: 350, recurrence_count: 1, petitioner_count: 1, days_pending: 9, status: 'Escalated', remarks: 'Alternate tractor requisitioned by Block Nodal Officer.' },
+      { official_ticket_id: 528, linked_ticket_ids: [1028], village: 'Gopalpur', department: 'Welfare Schemes', priority: 60, is_hazard: false, severity: 100, affected_population: 350, recurrence_count: 1, petitioner_count: 1, days_pending: 8, status: 'Escalated', remarks: 'Revenue-agriculture joint verification team mobilized.' },
+      { official_ticket_id: 511, linked_ticket_ids: [1011], village: 'Balipur', department: 'Roads', priority: 60, is_hazard: false, severity: 100, affected_population: 350, recurrence_count: 1, petitioner_count: 1, days_pending: 7, status: 'Escalated', remarks: 'Retaining stone pitching approved; urgent repair active.' }
     ]
   };
 
@@ -29,7 +40,7 @@
   let metaState = OFFLINE_PUBLIC_META;
   let currentSession = null;
   let feedbackTargetId = 0;
-  let officialState = { active_cases: [], resolved_tickets: [], history: [] };
+  let officialState = { active_cases: [], escalated_cases: [], resolved_tickets: [], history: [] };
   let selectedOfficialCaseId = 0;
   let toastTimer = null;
   let activeTab = 'overview';
@@ -83,6 +94,81 @@
     return `<span class="priority-pill ${cls}">${val}%</span>`;
   }
 
+  const PRIORITY_EMERGENCY = 75;
+
+  function isHazardPriority(pri) {
+    return (Number(pri) || 0) >= PRIORITY_EMERGENCY;
+  }
+
+  function severityLabel(sev, isHaz) {
+    const s = Number(sev) || (isHaz ? 100 : 50);
+    if (s >= 100) return 'Critical (100)';
+    if (s >= 75) return 'High (75)';
+    if (s >= 50) return 'Moderate (50)';
+    return 'Low (25)';
+  }
+
+  function hazardBadgeHtml(priOrBool) {
+    const isHaz = typeof priOrBool === 'boolean' ? priOrBool : isHazardPriority(priOrBool);
+    return isHaz
+      ? '<span class="badge hazard-badge-yes" title="Hazard" aria-label="Hazard">&#9888;</span>'
+      : '<span class="muted-p" title="No hazard">—</span>';
+  }
+
+  function renderEscalatedRows(tbodyEl, countEl, cases, opts) {
+    if (!tbodyEl) return;
+    const list = (Array.isArray(cases) ? cases : [])
+      .filter((c) => c && c.status === 'Escalated')
+      .slice()
+      .sort((a, b) =>
+        (Number(b.priority || 0) - Number(a.priority || 0)) ||
+        (Number(b.petitioner_count || 1) - Number(a.petitioner_count || 1)) ||
+        (Number(b.days_pending || 0) - Number(a.days_pending || 0)) ||
+        (Number(a.official_ticket_id || 0) - Number(b.official_ticket_id || 0))
+      );
+
+    if (countEl) {
+      countEl.textContent = opts.countText
+        ? opts.countText(list.length)
+        : `${list.length} Unresolved Case${list.length === 1 ? '' : 's'}`;
+    }
+    const cols = opts.includeDept ? 12 : 11;
+    if (!list.length) {
+      tbodyEl.innerHTML = `<tr><td colspan="${cols}" class="tc-center">No unresolved escalated grievances right now.</td></tr>`;
+      return;
+    }
+    tbodyEl.innerHTML = list.map((c) => {
+      const otid = c.official_ticket_id || c.citizen_ticket_id;
+      const linked = Array.isArray(c.linked_ticket_ids) && c.linked_ticket_ids.length
+        ? c.linked_ticket_ids.map((id) => `CT-${id}`).join(', ')
+        : (c.citizen_ticket_id ? `CT-${c.citizen_ticket_id}` : `OFF-${otid}`);
+      const idCell = opts.citizenMode
+        ? `<strong>CT-${c.citizen_ticket_id}</strong><br><span class="pet-chip">OFF-${otid}</span>`
+        : `<strong>OFF-${otid}</strong><br><span class="pet-chip">${escapeHtml(linked)}</span>`;
+      const pri = Number(c.priority) || 0;
+      const isHaz = isHazardPriority(pri);
+      const sev = Number(c.severity) || (isHaz ? 100 : 50);
+      const pop = Number(c.affected_population) || (isHaz ? 950 : 150);
+      const rpts = Number(c.petitioner_count) || 1;
+      const rec = Math.max(rpts, Number(c.recurrence_count) || 1);
+      const rowAttr = opts.clickable ? ` class="esc-row-click" data-case-id="${otid}"` : '';
+      return `<tr${rowAttr}>
+        <td>${idCell}</td>
+        <td><span class="village-chip">${escapeHtml(c.village || 'Unknown')}</span></td>
+        ${opts.includeDept ? `<td><span class="dept-chip">${escapeHtml(c.department || 'Unknown')}</span></td>` : ''}
+        <td>${priPill(pri)}</td>
+        <td>${hazardBadgeHtml(isHaz)}</td>
+        <td>${escapeHtml(severityLabel(sev, isHaz))}</td>
+        <td>${pop}</td>
+        <td>${rec}x</td>
+        <td>${rpts} ${rpts === 1 ? 'rpt' : 'rpts'}</td>
+        <td>Day ${Number(c.days_pending) || 0}</td>
+        <td>${statusBadge(c.status)}</td>
+        <td class="text-rem-sm">${escapeHtml(c.remarks || c.description || '—')}</td>
+      </tr>`;
+    }).join('');
+  }
+
   function updateCitPriorityPreview() {
     const el = $('grv-score-preview');
     if (!el) return;
@@ -92,7 +178,8 @@
     const imp = Math.min(100, pop / 10);
     const rsc = Math.min(100, rec * 25);
     const score = Math.min(100, Math.max(0, Math.round(0.40 * sev + 0.30 * imp + 0.15 * rsc)));
-    el.textContent = `Weighted Priority Score: ${score}% (Sev ${sev}·40% + Imp ${Math.round(imp)}·30% + Rec ${Math.round(rsc)}·15% + Wait 0·15%)`;
+    const hazTag = isHazardPriority(score) ? '⚠ Hazard (3-Day SLA)' : 'Standard (7-Day SLA)';
+    el.textContent = `Weighted Priority Score: ${score}% [${hazTag}] (Sev ${sev}·40% + Imp ${Math.round(imp)}·30% + Rec ${Math.round(rsc)}·15% + Wait 0·15%)`;
   }
 
   function starsHtml(r) {
@@ -155,7 +242,7 @@
         await new Promise((resolve) => setTimeout(resolve, 4000));
         return {};
       }
-      throw new Error('Live server is offline. Double-click Start_Public_Portal.bat (or open http://localhost:8080/) to sign in and submit updates.');
+      throw new Error('Live server is offline. Run "python public_portal.py" (or open http://localhost:8080/) to sign in and submit updates.');
     }
     const cfg = Object.assign({ credentials: 'same-origin' }, options || {});
     if (cfg.body && typeof cfg.body === 'object') {
@@ -222,8 +309,26 @@
     $('off-dash').classList.toggle('is-hidden', !isOff);
 
     if (isCit) {
+      const isActive = currentSession.active !== false;
       $('cit-welcome').textContent = `Welcome, ${currentSession.name}!`;
       $('cit-info').textContent = `Citizen ID: #${currentSession.citizen_id}  ·  Phone: ${currentSession.phone_masked || 'Verified'}`;
+      $('cit-profile-status').innerHTML = isActive
+        ? '<span class="profile-status-active">✓ Active</span>'
+        : '<span class="profile-status-deactivated">Deactivated</span>';
+      const tbtn = $('btn-cit-toggle-status');
+      tbtn.textContent = isActive ? 'Deactivate' : 'Activate';
+      tbtn.className = isActive ? 'btn btn-ghost btn-sm' : 'btn btn-success btn-sm';
+      const pAlert = $('cit-profile-alert');
+      if (isActive) {
+        pAlert.classList.add('is-hidden');
+        pAlert.innerHTML = '';
+      } else {
+        pAlert.classList.remove('is-hidden');
+        pAlert.innerHTML = alertHtml('Your citizen profile is currently Deactivated. Click Activate above to reactivate your account before submitting, reopening, or rating grievances.', 'warn');
+      }
+      $('btn-cit-submit').disabled = !isActive;
+      $('btn-cit-reopen').disabled = !isActive;
+      $('btn-fb-submit').disabled = !isActive;
     } else if (isOff) {
       $('off-welcome').textContent = `Officer ${currentSession.name} (#${currentSession.official_id})`;
       $('off-dept-info').textContent = `Assigned Department: ${currentSession.department}`;
@@ -372,9 +477,42 @@
       currentSession = { role: 'citizen', ...res.citizen };
       updatePortalAuthViews();
       await renderMyGrievances();
-      toast(`Welcome, ${res.citizen.name}!`);
+      toast(
+        res.citizen.active === false
+          ? `Welcome, ${res.citizen.name}. Your profile is Deactivated — click Activate to resume actions.`
+          : `Welcome, ${res.citizen.name}!`,
+        res.citizen.active === false ? 'warn' : 'success'
+      );
     } catch (err) {
       $('cit-login-alert').innerHTML = alertHtml(err.message, 'danger');
+      toast(err.message, 'error');
+    }
+  }
+
+  function requireActiveCitizenSession() {
+    if (!currentSession || currentSession.role !== 'citizen') return false;
+    if (currentSession.active !== false) return true;
+    toast('Your citizen profile is deactivated. Click Activate first.', 'error');
+    return false;
+  }
+
+  async function citizenToggleSelfStatus() {
+    if (!currentSession || currentSession.role !== 'citizen') return;
+    try {
+      const res = await apiRequest('/api/citizen/toggle-status', {
+        method: 'POST',
+        body: {}
+      });
+      currentSession = { ...currentSession, ...res.citizen };
+      updatePortalAuthViews();
+      await renderMyGrievances();
+      toast(
+        res.citizen.active
+          ? `Citizen #${res.citizen.citizen_id} profile activated!`
+          : `Citizen #${res.citizen.citizen_id} profile deactivated.`,
+        res.citizen.active ? 'success' : 'warn'
+      );
+    } catch (err) {
       toast(err.message, 'error');
     }
   }
@@ -388,17 +526,22 @@
     $('submit-alert').innerHTML = '';
     $('track-result').innerHTML = '';
     $('reopen-result').innerHTML = '';
+    $('cit-profile-alert').innerHTML = '';
     $('feedback-panel').classList.add('is-hidden');
     toast('Logged out safely.', 'info');
   }
 
   async function citizenSubmit() {
+    if (!requireActiveCitizenSession()) return;
     $('submit-alert').innerHTML = '';
     $('submit-receipt').innerHTML = '';
     try {
       const sev = Number($('grv-severity').value || 50);
       const pop = Math.max(1, parseInt($('grv-affected').value || '150', 10) || 150);
       const rec = Math.max(1, parseInt($('grv-recurrence').value || '1', 10) || 1);
+      const imp = Math.min(100, pop / 10);
+      const rsc = Math.min(100, rec * 25);
+      const estScore = Math.min(100, Math.max(0, Math.round(0.40 * sev + 0.30 * imp + 0.15 * rsc)));
       const res = await apiRequest('/api/citizen/submit', {
         method: 'POST',
         body: {
@@ -407,11 +550,12 @@
           severity: sev,
           affected_population: pop,
           recurrence_count: rec,
-          is_hazard: sev >= 100,
+          is_hazard: isHazardPriority(estScore),
           description: $('grv-desc').value.trim()
         }
       });
       const t = res.ticket;
+      const tHaz = isHazardPriority(t.priority);
       const receiptTitle = res.linked_existing
         ? '🔗 Attached to Active Field Investigation'
         : '✅ Grievance Registered — Dual Receipt';
@@ -423,7 +567,7 @@
             <span class="r-label">Official Case</span><span class="r-val">OFF-${t.official_ticket_id} (${t.petitioner_count} ${t.petitioner_count === 1 ? 'citizen' : 'citizens'})</span>
             <span class="r-label">Category</span><span class="r-val">${escapeHtml(t.department)}</span>
             <span class="r-label">Village</span><span class="r-val">${escapeHtml(t.village)}</span>
-            <span class="r-label">Priority Score</span><span class="r-val">${t.priority}% (${t.priority >= 75 ? 'Critical/High' : t.priority >= 50 ? 'Elevated' : 'Standard'})</span>
+            <span class="r-label">Priority &amp; Hazard</span><span class="r-val">${t.priority}% · ${tHaz ? '&#9888; Hazard (3-Day SLA)' : 'Standard (7-Day SLA)'}</span>
             <span class="r-label">Status</span><span class="r-val">${escapeHtml(t.status)}</span>
             <span class="r-label">Submitted At</span><span class="r-val">${escapeHtml(t.submitted_at)}</span>
           </div>
@@ -452,7 +596,7 @@
         <div class="alert alert-info">
           <strong>CT-${g.citizen_ticket_id}</strong> · <strong>OFF-${g.official_ticket_id}</strong> (${g.petitioner_count} co-petitioner(s))<br>
           ${escapeHtml(g.department)} · ${escapeHtml(g.village)}<br>
-          Priority Score: ${g.priority}% · Days: ${g.days_pending}<br>
+          Priority Score: ${g.priority}% · Hazard: ${isHazardPriority(g.priority) ? '&#9888; YES' : 'No'} · Days: ${g.days_pending}<br>
           ${statusBadge(g.status)}<br>
           <small class="muted-p">${escapeHtml(g.description)}</small>
           ${g.remarks ? `<br><small>Remarks: ${escapeHtml(g.remarks)}</small>` : ''}
@@ -483,9 +627,27 @@
           </tr>`;
         }).join('')
       : '<tr><td colspan="7" class="tc-center">No grievances on record</td></tr>';
+
+    const myEsc = list
+      .filter((g) => g.status === 'Escalated')
+      .map((g) => ({
+        ...g,
+        linked_ticket_ids: [g.citizen_ticket_id],
+      }));
+    renderEscalatedRows(
+      $('cit-escalated-tbody'),
+      $('cit-esc-count'),
+      myEsc,
+      {
+        includeDept: true,
+        citizenMode: true,
+        countText: (n) => `${n} Active Escalated`
+      }
+    );
   }
 
   async function citizenReopen() {
+    if (!requireActiveCitizenSession()) return;
     const raw = $('reopen-id').value.trim();
     const el = $('reopen-result');
     el.innerHTML = '';
@@ -505,6 +667,7 @@
   }
 
   function showFeedbackPanel(tid) {
+    if (!requireActiveCitizenSession()) return;
     feedbackTargetId = tid;
     $('fb-tid').textContent = String(tid);
     $('fb-comment').value = '';
@@ -513,7 +676,7 @@
   }
 
   async function submitFeedback() {
-    if (!feedbackTargetId) return;
+    if (!requireActiveCitizenSession() || !feedbackTargetId) return;
     try {
       await apiRequest('/api/citizen/feedback', {
         method: 'POST',
@@ -584,7 +747,7 @@
           const escCls = c.status === 'Escalated' ? ' pq-escalated' : '';
           const selCls = selectedOfficialCaseId === c.official_ticket_id ? ' pq-selected' : '';
           const cids = (c.linked_tickets || []).map((lt) => `CT-${lt.citizen_ticket_id}`).join(', ');
-          const hazTxt = c.is_hazard ? ' · <span class="text-danger-inline">⚠ Hazard</span>' : '';
+          const hazTxt = isHazardPriority(c.priority) ? ' · <span class="text-danger-inline">&#9888; Hazard</span>' : '';
           const remTxt = c.remarks ? ` · <em>${escapeHtml(c.remarks.slice(0, 40))}…</em>` : '';
           return `
             <div class="pq-item${escCls}${selCls}" data-case-id="${c.official_ticket_id}" title="Click to inspect & select OFF-${c.official_ticket_id}">
@@ -616,10 +779,11 @@
       const citLines = (activeMatch.linked_tickets || []).map(
         (lt) => `<div><strong>CT-${lt.citizen_ticket_id}</strong> · ${escapeHtml(lt.citizen_name)} (${escapeHtml(lt.citizen_phone)}) — <em>${escapeHtml(lt.description)}</em></div>`
       ).join('');
+      const haz = isHazardPriority(activeMatch.priority);
       el.innerHTML = `<div class="alert alert-info detail-box">
         <strong>OFF-${activeMatch.official_ticket_id}</strong> ${statusBadge(activeMatch.status)} · <strong>${activeMatch.petitioner_count} Citizens Reported</strong><br>
         Village: ${escapeHtml(activeMatch.village)} · Dept: ${escapeHtml(activeMatch.department)}<br>
-        Priority: ${activeMatch.priority} · Max Days: ${activeMatch.days_pending} · Hazard: ${activeMatch.is_hazard ? 'YES' : 'No'}
+        Priority: ${activeMatch.priority}% · Max Days: ${activeMatch.days_pending} · Hazard: ${haz ? '&#9888; YES' : 'No'}
         ${activeMatch.remarks ? `<br>Remarks: ${escapeHtml(activeMatch.remarks)}` : ''}
         <div class="linked-pet-list">${citLines}</div>
       </div>`;
@@ -650,6 +814,16 @@
     if (!currentSession || currentSession.role !== 'official') return;
     officialState = await apiRequest('/api/official/cases', { method: 'GET' });
     renderOfficialPriorityQueue();
+    renderEscalatedRows(
+      $('off-escalated-tbody'),
+      $('off-esc-count'),
+      officialState.escalated_cases || [],
+      {
+        includeDept: false,
+        clickable: true,
+        countText: (n) => `${n} Unresolved Escalated`
+      }
+    );
 
     const resolved = officialState.resolved_tickets || [];
     $('off-archive-tbody').innerHTML = resolved.length
@@ -714,7 +888,8 @@
           remarks: ''
         }
       });
-      el.innerHTML = alertHtml(`🚨 Case OFF-${res.official_ticket_id} escalated to Priority 10 (${res.synced_citizen_tickets} receipt(s) synced)`, 'warn');
+      const hLabel = res.is_hazard ? '&#9888; Hazard' : 'Standard';
+      el.innerHTML = alertHtml(`🚨 Case OFF-${res.official_ticket_id} escalated (Priority ${res.priority}% · ${hLabel} · ${res.synced_citizen_tickets} receipt(s) synced)`, 'warn');
       await renderOfficialDash();
       await renderOverview();
       toast(`Case OFF-${res.official_ticket_id} escalated`, 'warn');
@@ -735,7 +910,7 @@
           remarks: $('off-res-remarks').value.trim()
         }
       });
-      el.innerHTML = alertHtml(`✅ Case OFF-${res.official_ticket_id} marked Resolved (${res.synced_citizen_tickets} receipt(s) synced). Citizens can now leave feedback.`, 'success');
+      el.innerHTML = alertHtml(`✅ Case OFF-${res.official_ticket_id} marked Resolved (${res.synced_citizen_tickets} receipt(s) synced) and removed from unresolved escalated lists.`, 'success');
       $('off-res-remarks').value = '';
       await renderOfficialDash();
       await renderOverview();
@@ -759,6 +934,7 @@
     $('btn-cit-login-back').addEventListener('click', showCitAuthMode);
     $('btn-cit-register').addEventListener('click', citizenRegister);
     $('btn-cit-reg-back').addEventListener('click', showCitAuthMode);
+    $('btn-cit-toggle-status').addEventListener('click', citizenToggleSelfStatus);
     $('btn-cit-logout').addEventListener('click', citizenLogout);
     $('cit-phone').addEventListener('keydown', (e) => { if (e.key === 'Enter') citizenLogin(); });
     $('reg-phone').addEventListener('keydown', (e) => { if (e.key === 'Enter') citizenRegister(); });
@@ -786,6 +962,10 @@
     $('off-pq-display').addEventListener('click', (e) => {
       const item = e.target.closest('.pq-item[data-case-id]');
       if (item) selectOfficialCase(Number(item.dataset.caseId));
+    });
+    $('off-escalated-tbody').addEventListener('click', (e) => {
+      const row = e.target.closest('tr[data-case-id]');
+      if (row) selectOfficialCase(Number(row.dataset.caseId));
     });
     $('btn-off-view').addEventListener('click', officialViewDetails);
     $('off-view-id').addEventListener('keydown', (e) => { if (e.key === 'Enter') officialViewDetails(); });

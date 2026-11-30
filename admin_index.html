@@ -160,11 +160,15 @@
   <div id="cit-dash" style="display:none;">
     <div class="portal-topbar">
       <div>
-        <div class="portal-user-title" id="cit-welcome"></div>
+        <div class="portal-user-title"><span id="cit-welcome"></span> <span id="cit-profile-status"></span></div>
         <div class="portal-user-meta" id="cit-info"></div>
       </div>
-      <button class="btn btn-ghost btn-sm" onclick="citizenLogout()">↩ Logout</button>
+      <div class="portal-topbar-actions">
+        <button class="btn btn-ghost btn-sm" id="btn-cit-toggle-status" onclick="citizenToggleSelfStatus()">Deactivate</button>
+        <button class="btn btn-ghost btn-sm" onclick="citizenLogout()">↩ Logout</button>
+      </div>
     </div>
+    <div id="cit-profile-alert" style="display:none;margin-bottom:14px;"></div>
 
     <div class="grid-main-side">
       <!-- Submit grievance -->
@@ -202,7 +206,7 @@
         </div>
         <div id="grv-score-preview" class="hbadge" style="margin-bottom:10px;">Weighted Priority Score: 28% (Waiting 0d = 0)</div>
         <div class="btn-row">
-          <button class="btn btn-primary" onclick="citizenSubmit()">📤 Submit Grievance</button>
+          <button id="btn-cit-submit" class="btn btn-primary" onclick="citizenSubmit()">📤 Submit Grievance</button>
         </div>
         <div id="submit-receipt" style="margin-top:14px;"></div>
       </div>
@@ -222,7 +226,7 @@
           <div class="card-title">🔄 Reopen Resolved Complaint</div>
           <div class="fg"><label>Citizen Ticket Number</label><input id="reopen-id" type="text" placeholder="e.g. CT-1006 or 1006" onkeydown="if(event.key==='Enter')citizenReopen()"/></div>
           <div class="btn-row" style="margin-top:10px;">
-            <button class="btn btn-warn btn-sm" onclick="citizenReopen()">🔄 Reopen</button>
+            <button id="btn-cit-reopen" class="btn btn-warn btn-sm" onclick="citizenReopen()">🔄 Reopen</button>
           </div>
           <div id="reopen-result" style="margin-top:10px;"></div>
         </div>
@@ -235,6 +239,17 @@
       <table>
         <thead><tr><th>#ID / Case</th><th>Village</th><th>Department</th><th>Priority</th><th>Days</th><th>Status</th><th>Citizen Feedback</th></tr></thead>
         <tbody id="my-grievances-tbody"></tbody>
+      </table>
+    </div>
+
+    <div class="esc-panel-head">
+      <div class="section-head">🚨 My Unresolved Escalated Grievances (Sorted by Priority)</div>
+      <span id="cit-esc-count" class="hbadge hbadge-hazard"></span>
+    </div>
+    <div class="tbl-wrap esc-tbl-card">
+      <table>
+        <thead><tr><th>#ID / Case</th><th>Village</th><th>Department</th><th>Priority</th><th>Hazard</th><th>Severity</th><th>Affected Pop.</th><th>Recurrence</th><th>Co-Rpts</th><th>Days</th><th>Status</th><th>Remarks</th></tr></thead>
+        <tbody id="cit-escalated-tbody"></tbody>
       </table>
     </div>
 
@@ -259,7 +274,7 @@
           </div>
         </div>
         <div class="btn-row">
-          <button class="btn btn-success" onclick="submitFeedback()">✅ Submit Feedback</button>
+          <button id="btn-fb-submit" class="btn btn-success" onclick="submitFeedback()">✅ Submit Feedback</button>
           <button class="btn btn-ghost btn-sm" onclick="document.getElementById('feedback-panel').style.display='none'">Cancel</button>
         </div>
       </div>
@@ -318,6 +333,17 @@
           <div id="off-esc-result" style="margin-top:8px;"></div>
         </div>
       </div>
+    </div>
+
+    <div class="esc-panel-head">
+      <div class="section-head">🚨 Unresolved Escalated Problems — Department List (Sorted by Priority)</div>
+      <span id="off-esc-count" class="hbadge hbadge-hazard"></span>
+    </div>
+    <div class="tbl-wrap esc-tbl-card" style="margin-bottom:20px;">
+      <table>
+        <thead><tr><th>Case / Tickets</th><th>Village</th><th>Priority</th><th>Hazard</th><th>Severity</th><th>Affected Pop.</th><th>Recurrence</th><th>Co-Rpts</th><th>Days</th><th>Status</th><th>Remarks</th></tr></thead>
+        <tbody id="off-escalated-tbody"></tbody>
+      </table>
     </div>
 
     <div class="grid-2">
@@ -405,7 +431,7 @@
 
     <nav class="adm-subnav" aria-label="Admin Section Navigation">
       <a href="#adm-sec-ledger">📋 Grievance Register</a>
-      <a href="#adm-sec-databases">💾 .txt Databases</a>
+      <a href="#adm-sec-escalated">🚨 Escalated Queue</a>
       <a href="#adm-sec-masterlog">🪵 Master Log</a>
       <a href="#adm-sec-officers">👥 Officers</a>
       <a href="#adm-sec-citizens">👤 Citizens</a>
@@ -437,26 +463,17 @@
       </div>
     </div>
 
-    <!-- Linked .txt Databases & Admin Security Hub -->
-    <div id="adm-sec-databases" class="section-head">💾 Linked .txt Databases &amp; Admin Files</div>
-    <div class="card" style="margin-bottom:20px;">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
-        <p style="color:var(--muted);font-size:.82rem;margin:0;">
-          Live integration with all local .txt databases (citizens, field officials, grievances, audit history, append-only master ledger) and CLI hardware binding status.
-        </p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <button class="btn btn-primary btn-sm" onclick="connectTxtFolder()">📂 Link Local .txt Folder</button>
-          <button class="btn btn-ghost btn-sm" onclick="openTxtImportPicker()">📁 Import .txt Files</button>
-          <button class="btn btn-success btn-sm" onclick="syncStateFromFolder(true)">🔄 Reload All .txt</button>
-        </div>
-      </div>
-      <div id="adm-txt-files-grid" class="db-grid"></div>
-      <div id="adm-txt-preview-wrap" class="txt-preview-box" style="display:none;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-          <strong id="adm-txt-preview-title" style="font-size:.84rem;color:var(--accent2);"></strong>
-          <button class="btn btn-ghost btn-sm" onclick="document.getElementById('adm-txt-preview-wrap').style.display='none'">✕ Close Preview</button>
-        </div>
-        <pre id="adm-txt-preview" class="txt-preview-pre"></pre>
+    <!-- Unresolved Escalated Problems (Sorted by Priority) -->
+    <div id="adm-sec-escalated" class="esc-panel-head">
+      <div class="section-head">🚨 Unresolved Escalated Problems (Sorted by Priority)</div>
+      <span id="adm-esc-count" class="hbadge hbadge-hazard"></span>
+    </div>
+    <div class="card esc-tbl-card" style="margin-bottom:20px;">
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Case / Tickets</th><th>Citizen(s)</th><th>Village</th><th>Department</th><th>Priority</th><th>Hazard</th><th>Severity</th><th>Affected Pop.</th><th>Recurrence</th><th>Co-Rpts</th><th>Days</th><th>Status</th><th>Remarks</th></tr></thead>
+          <tbody id="adm-escalated-tbody"></tbody>
+        </table>
       </div>
     </div>
 
@@ -636,8 +653,6 @@
 </div>
 
 </main>
-
-<input id="txt-files-input" type="file" multiple accept=".txt,.key" style="display:none;" onchange="handleManualTxtImport(event)"/>
 
 <!-- ═══════════════════════════ TOAST ═══════════════════════════ -->
 <div id="toast"></div>

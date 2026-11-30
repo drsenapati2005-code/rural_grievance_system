@@ -60,8 +60,10 @@ DEPARTMENTS = [
     "Welfare Schemes",
 ]
 
-PRIORITY_EMERGENCY = 75
+PRIORITY_EMERGENCY = 75          # Priority >= 75% classifies problem as a Hazard
 PRIORITY_NORMAL = 35
+HAZARD_ESCALATION_THRESHOLD = 3  # Hazardous problems (>= 75%) auto-escalate at 3 days
+ESCALATION_THRESHOLD = 7         # Standard problems (< 75%) auto-escalate at 7 days
 MAX_JSON_BODY = 32768
 SESSION_COOKIE = "rg_session"
 SESSION_IDLE_TTL = 900          # 15 minutes
@@ -249,10 +251,11 @@ def _read_grievances_unlocked():
             if (is_dual and len(parts) >= 14) or len(parts) >= 16:
                 ctid = int(parts[0])
                 otid = int(parts[1])
-                haz = int(parts[5]) != 0
+                pri_val = int(parts[6])
+                haz = pri_val >= PRIORITY_EMERGENCY
                 sev = int(parts[16]) if len(parts) > 16 and parts[16].isdigit() else (100 if haz else 50)
-                pop = int(parts[17]) if len(parts) > 17 and parts[17].isdigit() else (400 if haz else 150)
-                rec = int(parts[18]) if len(parts) > 18 and parts[18].isdigit() else 1
+                pop = int(parts[17]) if len(parts) > 17 and parts[17].isdigit() else (950 if haz else 150)
+                rec = int(parts[18]) if len(parts) > 18 and parts[18].isdigit() else (2 if haz else 1)
                 items.append({
                     "citizen_ticket_id": ctid,
                     "official_ticket_id": otid,
@@ -314,10 +317,10 @@ def _write_grievances_unlocked(items, nxt_ct: int, nxt_off: int):
             "severity|affected_population|recurrence_count\n"
         )
         for g in items:
-            haz = 1 if g.get("is_hazard") else 0
+            haz = 1 if int(g.get("priority", 0)) >= PRIORITY_EMERGENCY else 0
             sev = int(g.get("severity") or (100 if haz else 50))
-            pop = int(g.get("affected_population") or (400 if haz else 150))
-            rec = int(g.get("recurrence_count") or 1)
+            pop = int(g.get("affected_population") or (950 if haz else 150))
+            rec = int(g.get("recurrence_count") or (2 if haz else 1))
             fh.write(
                 f"{int(g['citizen_ticket_id'])}|{int(g['official_ticket_id'])}|"
                 f"{int(g['citizen_id'])}|{int(g['village_id'])}|{int(g['dept_id'])}|"
@@ -490,6 +493,11 @@ def _revoke_session(token: str):
 def _build_citizen_ticket_view(g, all_grievances):
     otid = g["official_ticket_id"]
     pet_count = sum(1 for row in all_grievances if row["official_ticket_id"] == otid)
+    pri = int(g["priority"])
+    is_haz = pri >= PRIORITY_EMERGENCY
+    sev = _normalize_severity(g.get("severity"), is_haz)
+    pop = int(g.get("affected_population") or (950 if is_haz else 150))
+    rec = max(pet_count, int(g.get("recurrence_count") or 1))
     return {
         "citizen_ticket_id": g["citizen_ticket_id"],
         "official_ticket_id": otid,
@@ -497,8 +505,11 @@ def _build_citizen_ticket_view(g, all_grievances):
         "village": VILLAGES[g["village_id"]] if 0 <= g["village_id"] < len(VILLAGES) else "Unknown",
         "dept_id": g["dept_id"],
         "department": DEPARTMENTS[g["dept_id"]] if 0 <= g["dept_id"] < len(DEPARTMENTS) else "Unknown",
-        "is_hazard": bool(g["is_hazard"]),
-        "priority": g["priority"],
+        "is_hazard": is_haz,
+        "severity": sev,
+        "affected_population": pop,
+        "recurrence_count": rec,
+        "priority": pri,
         "days_pending": g["days_pending"],
         "status": g["status"],
         "description": g["description"],
@@ -508,6 +519,16 @@ def _build_citizen_ticket_view(g, all_grievances):
         "rating": g["rating"],
         "feedback": g["feedback"],
         "petitioner_count": pet_count,
+    }
+
+
+def _citizen_profile_dict(cit: dict) -> dict:
+    phone = cit.get("phone", "")
+    return {
+        "citizen_id": cit["id"],
+        "name": cit["name"],
+        "active": bool(cit.get("active", True)),
+        "phone_masked": f"XXXXXX{phone[-4:]}" if len(phone) >= 4 else "Verified",
     }
 
 
@@ -535,14 +556,69 @@ def _recompute_active_case_priority(items, otid: int):
     if not active:
         return
     max_sev = max(_normalize_severity(g.get("severity"), bool(g.get("is_hazard"))) for g in active)
-    max_pop = max(int(g.get("affected_population") or (400 if g.get("is_hazard") else 150)) for g in active)
+    max_pop = max(int(g.get("affected_population") or (950 if g.get("is_hazard") else 150)) for g in active)
     max_rec = max(len(active), max(int(g.get("recurrence_count") or 1) for g in active))
     max_days = max(int(g.get("days_pending") or 0) for g in active)
     score = _compute_priority_score(max_sev, max_pop, max_rec, max_days)
+    is_haz = score >= PRIORITY_EMERGENCY
     for g in active:
         g["priority"] = score
-        if max_sev >= 100:
-            g["is_hazard"] = True
+        g["is_hazard"] = is_haz
+
+
+def _build_unresolved_escalated_cases(grievances, filter_fn=None):
+    """Aggregate strictly unresolved Escalated cases sorted by priority descending (Zero PII)."""
+    grouped = {}
+    for g in grievances:
+        if g.get("status") != "Escalated":
+            continue
+        if filter_fn and not filter_fn(g):
+            continue
+        otid = int(g["official_ticket_id"])
+        pri = int(g.get("priority") or 0)
+        is_haz = pri >= PRIORITY_EMERGENCY
+        sev = _normalize_severity(g.get("severity"), is_haz)
+        pop = int(g.get("affected_population") or (950 if is_haz else 150))
+        rec = int(g.get("recurrence_count") or 1)
+        days = int(g.get("days_pending") or 0)
+        bucket = grouped.get(otid)
+        if not bucket:
+            grouped[otid] = {
+                "official_ticket_id": otid,
+                "linked_ticket_ids": [int(g["citizen_ticket_id"])],
+                "village_id": g["village_id"],
+                "village": VILLAGES[g["village_id"]] if 0 <= g["village_id"] < len(VILLAGES) else "Unknown",
+                "dept_id": g["dept_id"],
+                "department": DEPARTMENTS[g["dept_id"]] if 0 <= g["dept_id"] < len(DEPARTMENTS) else "Unknown",
+                "priority": pri,
+                "is_hazard": is_haz,
+                "severity": sev,
+                "affected_population": pop,
+                "recurrence_count": rec,
+                "petitioner_count": 1,
+                "days_pending": days,
+                "status": "Escalated",
+                "remarks": g.get("remarks") or g.get("description") or "",
+            }
+        else:
+            ctid = int(g["citizen_ticket_id"])
+            if ctid not in bucket["linked_ticket_ids"]:
+                bucket["linked_ticket_ids"].append(ctid)
+            bucket["priority"] = max(bucket["priority"], pri)
+            bucket["is_hazard"] = bucket["priority"] >= PRIORITY_EMERGENCY
+            bucket["severity"] = max(bucket["severity"], sev)
+            bucket["affected_population"] = max(bucket["affected_population"], pop)
+            bucket["petitioner_count"] = len(bucket["linked_ticket_ids"])
+            bucket["recurrence_count"] = max(bucket["recurrence_count"], rec, bucket["petitioner_count"])
+            bucket["days_pending"] = max(bucket["days_pending"], days)
+            if g.get("remarks"):
+                bucket["remarks"] = g["remarks"]
+
+    return sorted(
+        grouped.values(),
+        key=lambda c: (c["priority"], c["petitioner_count"], c["days_pending"], -c["official_ticket_id"]),
+        reverse=True,
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -633,6 +709,21 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
             return None
         if required_role and sess.get("role") != required_role:
             self._send_json(403, {"error": "Forbidden: insufficient role permissions."})
+            return None
+        return sess
+
+    def _require_active_citizen(self):
+        sess = self._require_role("citizen")
+        if not sess:
+            return None
+        with IO_LOCK:
+            citizens, _ = _read_citizens_unlocked()
+        cit = next((c for c in citizens if c["id"] == sess["citizen_id"]), None)
+        if not cit or not cit.get("active", True):
+            self._send_json(
+                403,
+                {"error": "Your citizen profile is currently deactivated. Please activate your account in your profile first."},
+            )
             return None
         return sess
 
@@ -731,6 +822,9 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
             self._send_json(200, {
                 "villages": VILLAGES,
                 "departments": DEPARTMENTS,
+                "hazard_threshold": PRIORITY_EMERGENCY,
+                "hazard_escalation_days": HAZARD_ESCALATION_THRESHOLD,
+                "standard_escalation_days": ESCALATION_THRESHOLD,
                 "stats": {
                     "total_tickets": len(grievances),
                     "pending": pend_cnt,
@@ -743,6 +837,7 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
                 },
                 "dept_summary": dept_summary,
                 "village_summary": village_summary,
+                "escalated_cases": _build_unresolved_escalated_cases(grievances),
             }, allow_public_cors=True)
             return
 
@@ -754,8 +849,17 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
                 return
             user_info = {"role": sess["role"], "name": sess["name"]}
             if sess["role"] == "citizen":
-                user_info["citizen_id"] = sess["citizen_id"]
-                user_info["phone_masked"] = f"XXXXXX{sess['phone'][-4:]}" if len(sess.get("phone", "")) >= 4 else "Verified"
+                with IO_LOCK:
+                    citizens, _ = _read_citizens_unlocked()
+                cit = next((c for c in citizens if c["id"] == sess["citizen_id"]), None)
+                if cit:
+                    user_info.update(_citizen_profile_dict(cit))
+                else:
+                    user_info["citizen_id"] = sess["citizen_id"]
+                    user_info["active"] = False
+                    user_info["phone_masked"] = (
+                        f"XXXXXX{sess['phone'][-4:]}" if len(sess.get("phone", "")) >= 4 else "Verified"
+                    )
             else:
                 user_info["official_id"] = sess["official_id"]
                 user_info["dept_assigned"] = sess["dept_assigned"]
@@ -846,14 +950,23 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
                         "remarks": g["remarks"],
                     })
                 else:
+                    pri_val = int(g["priority"])
+                    is_haz = pri_val >= PRIORITY_EMERGENCY
+                    sev_val = _normalize_severity(g.get("severity"), is_haz)
+                    pop_val = int(g.get("affected_population") or (950 if is_haz else 150))
+                    rec_val = int(g.get("recurrence_count") or 1)
                     bucket = grouped.setdefault(otid, {
                         "official_ticket_id": otid,
+                        "linked_ticket_ids": [],
                         "village_id": g["village_id"],
                         "village": VILLAGES[g["village_id"]],
                         "dept_id": g["dept_id"],
                         "department": DEPARTMENTS[g["dept_id"]],
-                        "is_hazard": bool(g["is_hazard"]),
-                        "priority": g["priority"],
+                        "is_hazard": is_haz,
+                        "severity": sev_val,
+                        "affected_population": pop_val,
+                        "recurrence_count": rec_val,
+                        "priority": pri_val,
                         "days_pending": g["days_pending"],
                         "status": g["status"],
                         "remarks": g["remarks"],
@@ -861,8 +974,14 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
                         "linked_tickets": [],
                     })
                     bucket["petitioner_count"] += 1
-                    bucket["is_hazard"] = bucket["is_hazard"] or bool(g["is_hazard"])
-                    bucket["priority"] = max(bucket["priority"], g["priority"])
+                    ctid = int(g["citizen_ticket_id"])
+                    if ctid not in bucket["linked_ticket_ids"]:
+                        bucket["linked_ticket_ids"].append(ctid)
+                    bucket["priority"] = max(bucket["priority"], pri_val)
+                    bucket["is_hazard"] = bucket["priority"] >= PRIORITY_EMERGENCY
+                    bucket["severity"] = max(bucket["severity"], sev_val)
+                    bucket["affected_population"] = max(bucket["affected_population"], pop_val)
+                    bucket["recurrence_count"] = max(bucket["recurrence_count"], rec_val, bucket["petitioner_count"])
                     bucket["days_pending"] = max(bucket["days_pending"], g["days_pending"])
                     if g["remarks"] and not bucket["remarks"]:
                         bucket["remarks"] = g["remarks"]
@@ -873,9 +992,14 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
                 key=lambda c: (c["priority"], c["petitioner_count"], c["days_pending"]),
                 reverse=True,
             )
+            escalated_cases = _build_unresolved_escalated_cases(
+                grievances,
+                lambda row: sess["dept_assigned"] == -1 or row["dept_id"] == sess["dept_assigned"],
+            )
             scoped_hist = [h for h in history if h["ticket_id"] in dept_ticket_ids][:30]
             self._send_json(200, {
                 "active_cases": active_cases,
+                "escalated_cases": escalated_cases,
                 "resolved_tickets": resolved_list,
                 "history": scoped_hist,
             })
@@ -895,6 +1019,7 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
             "/api/auth/citizen/login",
             "/api/auth/official/login",
             "/api/auth/logout",
+            "/api/citizen/toggle-status",
             "/api/citizen/submit",
             "/api/citizen/reopen",
             "/api/citizen/feedback",
@@ -958,10 +1083,7 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
                 201,
                 {
                     "ok": True,
-                    "citizen": {
-                        "citizen_id": new_cit["id"],
-                        "name": new_cit["name"],
-                    },
+                    "citizen": _citizen_profile_dict(new_cit),
                 },
                 cookie_header=self._session_cookie(token),
             )
@@ -983,8 +1105,6 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
 
             matched = None
             for c in citizens:
-                if not c["active"]:
-                    continue
                 id_match = (ident.isdigit() and c["id"] == int(ident)) or hmac.compare_digest(c["aadhaar"], ident)
                 if id_match and hmac.compare_digest(c["phone"], phone):
                     matched = c
@@ -1013,7 +1133,7 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
             })
             self._send_json(
                 200,
-                {"ok": True, "citizen": {"citizen_id": matched["id"], "name": matched["name"]}},
+                {"ok": True, "citizen": _citizen_profile_dict(matched)},
                 cookie_header=self._session_cookie(token),
             )
             return
@@ -1079,8 +1199,42 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if path == "/api/citizen/submit":
+        if path == "/api/citizen/toggle-status":
             sess = self._require_role("citizen")
+            if not sess:
+                return
+            with IO_LOCK:
+                citizens, nxt_cit = _read_citizens_unlocked()
+                target = next((c for c in citizens if c["id"] == sess["citizen_id"]), None)
+                if not target:
+                    self._send_json(404, {"error": "Citizen profile not found."})
+                    return
+                desired = data.get("active")
+                new_active = bool(desired) if isinstance(desired, bool) else (not bool(target.get("active", True)))
+                target["active"] = new_active
+                _write_citizens_unlocked(citizens, nxt_cit)
+                ts_tog = now_ts()
+                verb = "Reactivated" if new_active else "Deactivated"
+                _prepend_history_unlocked(
+                    target["id"],
+                    f"Citizen #{target['id']} {verb} by Citizen",
+                    target["name"],
+                    ts_tog,
+                )
+                _append_master_record_unlocked(
+                    "CITIZEN_REACTIVATE" if new_active else "CITIZEN_DEACTIVATE",
+                    target["id"],
+                    target["name"],
+                    f"Citizen {target['name']} {verb.lower()} self profile",
+                    ts_tog,
+                )
+                profile = _citizen_profile_dict(target)
+
+            self._send_json(200, {"ok": True, "citizen": profile})
+            return
+
+        if path == "/api/citizen/submit":
+            sess = self._require_active_citizen()
             if not sess:
                 return
             try:
@@ -1099,11 +1253,10 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
                 return
             is_hazard_req = bool(data.get("is_hazard", False))
             severity = _normalize_severity(data.get("severity"), is_hazard_req)
-            is_hazard = severity >= 100 or is_hazard_req
             try:
-                affected_pop = max(1, min(100000, int(data.get("affected_population") or (400 if is_hazard else 150))))
+                affected_pop = max(1, min(100000, int(data.get("affected_population") or (950 if (severity >= 100 or is_hazard_req) else 150))))
             except (TypeError, ValueError):
-                affected_pop = 400 if is_hazard else 150
+                affected_pop = 950 if (severity >= 100 or is_hazard_req) else 150
             try:
                 recurrence_cnt = max(1, min(100, int(data.get("recurrence_count") or 1)))
             except (TypeError, ValueError):
@@ -1157,6 +1310,7 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
                     remarks = ""
                     aoid = -1
                 pri = _compute_priority_score(severity, affected_pop, recurrence_cnt, 0)
+                is_hazard = pri >= PRIORITY_EMERGENCY
 
                 ts = now_ts()
                 new_rec = {
@@ -1197,7 +1351,7 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
                     (
                         f"CT-{ctid} -> OFF-{otid} | Petitioners: {view['petitioner_count']} | "
                         f"Village: {VILLAGES[vid]}; Dept: {DEPARTMENTS[did]}; "
-                        f"Priority: {new_rec['priority']} ({'Hazard' if is_hazard else 'Normal'}); Desc: {desc}"
+                        f"Priority: {new_rec['priority']}% ({'Hazard >=75%' if new_rec['is_hazard'] else 'Standard <75%'}); Desc: {desc}"
                     ),
                     ts,
                 )
@@ -1206,7 +1360,7 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/citizen/reopen":
-            sess = self._require_role("citizen")
+            sess = self._require_active_citizen()
             if not sess:
                 return
             tid = parse_ticket_number(data.get("ticket_id"))
@@ -1245,11 +1399,13 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
 
                 g["days_pending"] = 0
                 g["recurrence_count"] = int(g.get("recurrence_count") or 1) + 1
-                sev_r = _normalize_severity(g.get("severity"), bool(g.get("is_hazard")))
-                pop_r = int(g.get("affected_population") or (400 if g.get("is_hazard") else 150))
+                is_prev_haz = int(g.get("priority") or 0) >= PRIORITY_EMERGENCY or bool(g.get("is_hazard"))
+                sev_r = _normalize_severity(g.get("severity"), is_prev_haz)
+                pop_r = int(g.get("affected_population") or (950 if is_prev_haz else 150))
                 g["severity"] = sev_r
                 g["affected_population"] = pop_r
                 g["priority"] = _compute_priority_score(sev_r, pop_r, g["recurrence_count"], 0)
+                g["is_hazard"] = g["priority"] >= PRIORITY_EMERGENCY
                 g["resolved_at"] = ""
                 g["rating"] = 0
                 g["feedback"] = ""
@@ -1270,7 +1426,7 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/citizen/feedback":
-            sess = self._require_role("citizen")
+            sess = self._require_active_citizen()
             if not sess:
                 return
             tid = parse_ticket_number(data.get("ticket_id"))
@@ -1351,12 +1507,15 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
                     g["assigned_official_id"] = sess["official_id"]
                     if new_status == "Escalated":
                         g["severity"] = 100
-                        g["is_hazard"] = True
                     if remarks:
                         g["remarks"] = remarks
                     if new_status == "Resolved":
+                        g["days_pending"] = 0
                         g["resolved_at"] = ts
+                        g["is_hazard"] = int(g.get("priority") or 0) >= PRIORITY_EMERGENCY
                 _recompute_active_case_priority(grievances, otid)
+                updated_pri = int(active_members[0].get("priority") or 0)
+                updated_haz = updated_pri >= PRIORITY_EMERGENCY
 
                 _write_grievances_unlocked(grievances, nxt_ct, nxt_off)
                 _prepend_history_unlocked(otid, new_status, sess["name"], ts)
@@ -1368,7 +1527,7 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
                     rtype_map.get(new_status, "STATUS_UPDATE"),
                     otid,
                     sess["name"],
-                    f"OFF-{otid} ({len(active_members)} synced) Status: {new_status}; Remarks: {remarks or 'None'}",
+                    f"OFF-{otid} ({len(active_members)} synced) Status: {new_status}; Priority: {updated_pri}%; Remarks: {remarks or 'None'}",
                     ts,
                 )
 
@@ -1376,6 +1535,8 @@ class PublicPortalHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "official_ticket_id": otid,
                 "status": new_status,
+                "priority": updated_pri,
+                "is_hazard": updated_haz,
                 "synced_citizen_tickets": len(active_members),
             })
             return

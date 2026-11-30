@@ -162,11 +162,15 @@
   <div id="cit-dash" class="is-hidden">
     <div class="portal-topbar">
       <div>
-        <div class="portal-user-title" id="cit-welcome"></div>
+        <div class="portal-user-title"><span id="cit-welcome"></span> <span id="cit-profile-status"></span></div>
         <div class="portal-user-meta" id="cit-info"></div>
       </div>
-      <button type="button" class="btn btn-ghost btn-sm" id="btn-cit-logout">↩ Logout</button>
+      <div class="portal-topbar-actions">
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-cit-toggle-status">Deactivate</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-cit-logout">↩ Logout</button>
+      </div>
     </div>
+    <div id="cit-profile-alert" class="mb-14 is-hidden"></div>
 
     <div class="grid-main-side">
       <!-- Submit grievance -->
@@ -239,6 +243,17 @@
       <table>
         <thead><tr><th>#ID / Case</th><th>Village</th><th>Department</th><th>Priority</th><th>Days</th><th>Status</th><th>Citizen Feedback</th></tr></thead>
         <tbody id="my-grievances-tbody"></tbody>
+      </table>
+    </div>
+
+    <div class="esc-panel-head mt-16">
+      <div class="section-head">🚨 My Unresolved Escalated Grievances (Sorted by Priority)</div>
+      <span id="cit-esc-count" class="hbadge hbadge-hazard"></span>
+    </div>
+    <div class="tbl-wrap esc-tbl-card">
+      <table>
+        <thead><tr><th>#ID / Case</th><th>Village</th><th>Department</th><th>Priority</th><th>Hazard</th><th>Severity</th><th>Affected Pop.</th><th>Recurrence</th><th>Co-Rpts</th><th>Days</th><th>Status</th><th>Remarks</th></tr></thead>
+        <tbody id="cit-escalated-tbody"></tbody>
       </table>
     </div>
 
@@ -324,7 +339,18 @@
       </div>
     </div>
 
-    <div class="grid-2">
+    <div class="esc-panel-head mt-16">
+      <div class="section-head">🚨 Unresolved Escalated Problems — Department List (Sorted by Priority)</div>
+      <span id="off-esc-count" class="hbadge hbadge-hazard"></span>
+    </div>
+    <div class="tbl-wrap esc-tbl-card">
+      <table>
+        <thead><tr><th>Case / Tickets</th><th>Village</th><th>Priority</th><th>Hazard</th><th>Severity</th><th>Affected Pop.</th><th>Recurrence</th><th>Co-Rpts</th><th>Days</th><th>Status</th><th>Remarks</th></tr></thead>
+        <tbody id="off-escalated-tbody"></tbody>
+      </table>
+    </div>
+
+    <div class="grid-2 mt-16">
       <div class="card">
         <div class="card-title">✏ Update Case Status &amp; Field Notes</div>
         <div class="form-grid">
