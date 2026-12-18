@@ -234,6 +234,175 @@
     window.location.replace(`${origin}/${getTabTargetHash()}`);
   }
 
+  /* ── Autonomous In-Memory Fallback (when server is offline / file:// mode) ── */
+  const OFFLINE_VILLAGES = ['Block HQ', 'Rampur', 'Sitapur', 'Gopalpur', 'Krishnapur', 'Balipur'];
+  const OFFLINE_DEPTS = ['Water Supply', 'Electricity', 'Roads', 'Sanitation', 'Welfare Schemes'];
+  const offlineDb = {
+    nextCitId: 51,
+    nextCtId: 1067,
+    nextOffCaseId: 561,
+    session: null,
+    citizens: [
+      { id: 1, name: 'Ramesh Kumar', aadhaar: '1234-5678-9101', phone: '9876543210', active: true },
+      { id: 2, name: 'Sunita Devi', aadhaar: '2345-6789-1012', phone: '9823456780', active: true },
+      { id: 3, name: 'Mohan Singh', aadhaar: '3456-7891-0123', phone: '9712345670', active: true },
+      { id: 38, name: 'Vimla Srivastava', aadhaar: '3506-5114-6798', phone: '9807361018', active: false }
+    ],
+    officials: [
+      { id: 101, name: 'Suresh Verma', username: 'sverma', password: 'pass101', dept: 1, active: true },
+      { id: 102, name: 'Anita Pandey', username: 'apandey', password: 'pass102', dept: 0, active: true },
+      { id: 103, name: 'Rajan Tiwari', username: 'rtiwari', password: 'pass103', dept: 2, active: true },
+      { id: 104, name: 'Meena Kulkarni', username: 'mkulkarni', password: 'pass104', dept: 3, active: true },
+      { id: 105, name: 'Vinod Yadav', username: 'vyadav', password: 'pass105', dept: 4, active: true }
+    ],
+    grievances: [
+      { ct: 1001, off: 501, cid: 1, vid: 1, did: 1, pri: 87, sev: 100, pop: 950, rec: 3, days: 9, status: 'Escalated', desc: 'High-tension live wire fallen across school road.', remarks: 'Sent to divisional lineman.', ts: '2026-11-21 09:10:00', res_ts: '', rating: 0, fb: '' },
+      { ct: 1002, off: 502, cid: 2, vid: 2, did: 0, pri: 48, sev: 50, pop: 300, rec: 1, days: 5, status: 'Pending', desc: 'Community handpump broken.', remarks: '', ts: '2026-11-24 10:15:00', res_ts: '', rating: 0, fb: '' },
+      { ct: 1017, off: 517, cid: 2, vid: 2, did: 2, pri: 28, sev: 25, pop: 150, rec: 1, days: 0, status: 'Resolved', desc: 'School auto-rickshaws getting stuck on approach lane.', remarks: 'Culvert slab laid.', ts: '2026-11-14 11:05:00', res_ts: '2026-11-17 16:40:00', rating: 5, fb: 'Prompt work!' }
+    ]
+  };
+
+  function offlineCitView(g) {
+    const rpts = offlineDb.grievances.filter((x) => x.off === g.off).length;
+    return {
+      citizen_ticket_id: g.ct,
+      official_ticket_id: g.off,
+      village: OFFLINE_VILLAGES[g.vid] || 'Unknown',
+      department: OFFLINE_DEPTS[g.did] || 'Unknown',
+      priority: g.pri,
+      is_hazard: isHazardPriority(g.pri),
+      severity: g.sev,
+      affected_population: g.pop,
+      recurrence_count: g.rec,
+      days_pending: g.days,
+      status: g.status,
+      description: g.desc,
+      remarks: g.remarks,
+      submitted_at: g.ts,
+      resolved_at: g.res_ts,
+      rating: g.rating,
+      feedback: g.fb,
+      petitioner_count: rpts
+    };
+  }
+
+  function offlineApiRequest(url, options) {
+    const method = ((options && options.method) || 'GET').toUpperCase();
+    const body = (options && options.body && typeof options.body === 'object') ? options.body : {};
+    const nowStr = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const mkErr = (msg, st) => { const e = new Error(msg); e.status = st; return e; };
+
+    if (url === '/api/session') {
+      return offlineDb.session ? { authenticated: true, user: offlineDb.session } : { authenticated: false };
+    }
+    if (url === '/api/auth/logout' && method === 'POST') {
+      offlineDb.session = null;
+      return { ok: true };
+    }
+    if (url === '/api/auth/citizen/register' && method === 'POST') {
+      const name = String(body.name || '').trim();
+      const aadhaar = String(body.aadhaar || '').trim();
+      const phone = String(body.phone || '').trim();
+      if (name.length < 2 || aadhaar.length < 8 || phone.length < 8) throw mkErr('Provide a valid Name, Aadhaar, and Phone Number.', 400);
+      if (offlineDb.citizens.some((c) => c.aadhaar === aadhaar)) throw mkErr('Aadhaar is already registered. Please sign in.', 409);
+      const nc = { id: offlineDb.nextCitId++, name, aadhaar, phone, active: true };
+      offlineDb.citizens.push(nc);
+      offlineDb.session = { role: 'citizen', citizen_id: nc.id, name: nc.name, active: true, phone_masked: `XXXXXX${phone.slice(-4)}` };
+      return { ok: true, citizen: offlineDb.session };
+    }
+    if (url === '/api/auth/citizen/login' && method === 'POST') {
+      const ident = String(body.identifier || '').trim().replace(/^#/, '').replace(/^CTZ-?/i, '');
+      const phone = String(body.phone || '').trim();
+      const c = offlineDb.citizens.find((x) => (String(x.id) === ident || x.aadhaar === ident) && x.phone === phone);
+      if (!c) throw mkErr('Invalid Citizen credentials.', 401);
+      offlineDb.session = { role: 'citizen', citizen_id: c.id, name: c.name, active: c.active !== false, phone_masked: `XXXXXX${c.phone.slice(-4)}` };
+      return { ok: true, citizen: offlineDb.session };
+    }
+    if (url === '/api/auth/official/login' && method === 'POST') {
+      const u = String(body.username || '').trim();
+      const p = String(body.password || '');
+      const o = offlineDb.officials.find((x) => x.active && x.username === u && x.password === p);
+      if (!o) throw mkErr('Invalid Official credentials.', 401);
+      offlineDb.session = { role: 'official', official_id: o.id, name: o.name, dept_assigned: o.dept, department: OFFLINE_DEPTS[o.dept] || 'All Departments' };
+      return { ok: true, official: offlineDb.session };
+    }
+    if (url === '/api/citizen/toggle-status' && method === 'POST') {
+      if (!offlineDb.session || offlineDb.session.role !== 'citizen') throw mkErr('Sign in required.', 401);
+      const c = offlineDb.citizens.find((x) => x.id === offlineDb.session.citizen_id);
+      c.active = typeof body.active === 'boolean' ? body.active : !c.active;
+      offlineDb.session.active = c.active;
+      return { ok: true, citizen: offlineDb.session };
+    }
+    if (url === '/api/citizen/grievances') {
+      if (!offlineDb.session || offlineDb.session.role !== 'citizen') throw mkErr('Sign in required.', 401);
+      return { tickets: offlineDb.grievances.filter((g) => g.cid === offlineDb.session.citizen_id).map(offlineCitView) };
+    }
+    if (url.startsWith('/api/citizen/track')) {
+      if (!offlineDb.session || offlineDb.session.role !== 'citizen') throw mkErr('Sign in required.', 401);
+      const raw = decodeURIComponent((url.split('id=')[1] || '')).replace(/^CT-/i, '').trim();
+      const tid = parseInt(raw, 10);
+      const g = offlineDb.grievances.find((x) => x.ct === tid);
+      if (!g) throw mkErr(`Citizen Ticket CT-${tid} not found.`, 404);
+      if (g.cid !== offlineDb.session.citizen_id) throw mkErr('Forbidden: you can only inspect your own tickets.', 403);
+      return { ticket: offlineCitView(g) };
+    }
+    if (url === '/api/citizen/submit' && method === 'POST') {
+      if (!offlineDb.session || offlineDb.session.role !== 'citizen') throw mkErr('Sign in required.', 401);
+      if (offlineDb.session.active === false) throw mkErr('Your citizen profile is currently deactivated.', 403);
+      const vid = Number(body.village_id), did = Number(body.dept_id);
+      const desc = String(body.description || '').trim();
+      if (desc.length < 5) throw mkErr('Please enter a clearer issue description (min 5 chars).', 400);
+      const dup = offlineDb.grievances.find((g) => g.cid === offlineDb.session.citizen_id && g.vid === vid && g.did === did && g.status !== 'Resolved');
+      if (dup) throw mkErr(`Duplicate rejected: CT-${dup.ct} (OFF-${dup.off}) is already open.`, 409);
+      const active = offlineDb.grievances.find((g) => g.vid === vid && g.did === did && g.status !== 'Resolved');
+      const sev = Number(body.severity || 50), pop = Number(body.affected_population || 150), rec = Number(body.recurrence_count || 1);
+      const pri = Math.min(100, Math.round(0.4 * sev + 0.3 * Math.min(100, pop / 10) + 0.15 * Math.min(100, rec * 25)));
+      const recObj = { ct: offlineDb.nextCtId++, off: active ? active.off : offlineDb.nextOffCaseId++, cid: offlineDb.session.citizen_id, vid, did, pri, sev, pop, rec, days: 0, status: active ? active.status : 'Pending', desc, remarks: active ? active.remarks : '', ts: nowStr, res_ts: '', rating: 0, fb: '' };
+      offlineDb.grievances.push(recObj);
+      return { ok: true, linked_existing: Boolean(active), ticket: offlineCitView(recObj) };
+    }
+    if (url === '/api/citizen/reopen' && method === 'POST') {
+      if (!offlineDb.session || offlineDb.session.role !== 'citizen') throw mkErr('Sign in required.', 401);
+      if (offlineDb.session.active === false) throw mkErr('Your citizen profile is currently deactivated.', 403);
+      const tid = parseInt(String(body.ticket_id || '').replace(/^CT-/i, ''), 10);
+      const g = offlineDb.grievances.find((x) => x.ct === tid && x.cid === offlineDb.session.citizen_id);
+      if (!g) throw mkErr(`Citizen Ticket CT-${tid} not found.`, 404);
+      if (g.status !== 'Resolved') throw mkErr(`Ticket CT-${tid} is not Resolved.`, 400);
+      g.status = 'Pending'; g.days = 0; g.rec += 1; g.rating = 0; g.fb = ''; g.res_ts = '';
+      return { ok: true, ticket: offlineCitView(g) };
+    }
+    if (url === '/api/citizen/feedback' && method === 'POST') {
+      if (!offlineDb.session || offlineDb.session.role !== 'citizen') throw mkErr('Sign in required.', 401);
+      if (offlineDb.session.active === false) throw mkErr('Your citizen profile is currently deactivated.', 403);
+      const tid = parseInt(String(body.ticket_id || '').replace(/^CT-/i, ''), 10);
+      const g = offlineDb.grievances.find((x) => x.ct === tid && x.cid === offlineDb.session.citizen_id);
+      if (!g || g.status !== 'Resolved') throw mkErr('Resolved ticket not found.', 400);
+      g.rating = Number(body.rating || 5); g.fb = String(body.feedback || '');
+      return { ok: true, ticket: offlineCitView(g) };
+    }
+    if (url === '/api/official/cases') {
+      if (!offlineDb.session || offlineDb.session.role !== 'official') throw mkErr('Sign in required.', 401);
+      const dept = offlineDb.session.dept_assigned;
+      const rows = offlineDb.grievances.filter((g) => dept === -1 || g.did === dept);
+      const active = rows.filter((g) => g.status !== 'Resolved').map((g) => ({
+        official_ticket_id: g.off, village: OFFLINE_VILLAGES[g.vid], department: OFFLINE_DEPTS[g.did],
+        priority: g.pri, is_hazard: isHazardPriority(g.pri), severity: g.sev, affected_population: g.pop,
+        recurrence_count: g.rec, days_pending: g.days, status: g.status, remarks: g.remarks,
+        petitioner_count: 1, linked_tickets: [{ citizen_ticket_id: g.ct, citizen_name: `Citizen #${g.cid}`, citizen_phone: 'Offline', description: g.desc, submitted_at: g.ts }]
+      }));
+      return { active_cases: active, escalated_cases: active.filter((c) => c.status === 'Escalated'), resolved_cases: rows.filter((g) => g.status === 'Resolved').map(offlineCitView), history: [] };
+    }
+    if (url === '/api/official/update' && method === 'POST') {
+      if (!offlineDb.session || offlineDb.session.role !== 'official') throw mkErr('Sign in required.', 401);
+      const otid = parseInt(String(body.official_ticket_id || '').replace(/^OFF-/i, ''), 10);
+      const group = offlineDb.grievances.filter((g) => g.off === otid && g.status !== 'Resolved');
+      if (!group.length) throw mkErr(`Active Case OFF-${otid} not found.`, 404);
+      group.forEach((g) => { g.status = body.status || 'In Progress'; if (body.remarks) g.remarks = body.remarks; if (g.status === 'Resolved') g.res_ts = nowStr; });
+      return { ok: true, official_ticket_id: otid, synced_citizen_tickets: group.length };
+    }
+    throw mkErr('Offline endpoint unavailable.', 404);
+  }
+
   async function apiRequest(url, options) {
     if (window.location.protocol === 'file:') {
       const liveOrigin = await findLivePublicOrigin(1200);
@@ -242,14 +411,19 @@
         await new Promise((resolve) => setTimeout(resolve, 4000));
         return {};
       }
-      throw new Error('Live server is offline. Run "python public_portal.py" (or open http://localhost:8080/) to sign in and submit updates.');
+      return offlineApiRequest(url, options);
     }
     const cfg = Object.assign({ credentials: 'same-origin' }, options || {});
     if (cfg.body && typeof cfg.body === 'object') {
       cfg.headers = Object.assign({ 'Content-Type': 'application/json' }, cfg.headers || {});
       cfg.body = JSON.stringify(cfg.body);
     }
-    const resp = await fetch(url, cfg);
+    let resp;
+    try {
+      resp = await fetch(url, cfg);
+    } catch (_netErr) {
+      return offlineApiRequest(url, options);
+    }
     let data = {};
     try {
       data = await resp.json();
