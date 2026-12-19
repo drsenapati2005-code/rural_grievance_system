@@ -2,7 +2,7 @@
 
 > **Developed at DS Lab, Department of Computer Science & Engineering (CSE), PMEC Berhampur**
 >
-> **Team Members:** **Abhash Mohanty, Basudev Muni, Dibyaaranjan Senapati, Mannish Sahu**
+> **Team Members:** **Abhash Mohanty, Basudev Muni, Dibyaaranjan Senapati, Manish Kumar Sahu**
 >
 > **Mentors:** **Dr. Niranjan Panigrahi, Mrs. Rashmi Rani Panda**
 
