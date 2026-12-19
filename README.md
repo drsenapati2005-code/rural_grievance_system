@@ -1,8 +1,10 @@
 # 🌾 Rural Public Service Request & Grievance Management System
 
-> **Developed at DS Lab, Department of Computer Science & Engineering (CSE), PMEC Berhampur**  
-> **Team Members:** Abhash Mohanty, Basudev Muni, Dibyaaranjan Senapati, Mannish Sahu  
-> **Mentors:** Dr. Niranjan Panigrahi, Mrs. Rashmi Rani Panda
+> **Developed at DS Lab, Department of Computer Science & Engineering (CSE), PMEC Berhampur**
+>
+> **Team Members:** **Abhash Mohanty, Basudev Muni, Dibyaaranjan Senapati, Mannish Sahu**
+>
+> **Mentors:** **Dr. Niranjan Panigrahi, Mrs. Rashmi Rani Panda**
 
 > **Multi-Mode Offline & Hardened Web Civic Governance Platform** — Native C11 Console Application (`rural_grievance.c` / `rural_app.exe`), Local Office & Admin Web Portal (`portal_server.py`, `admin_index.html`, `styles.css`, `app.js`), and Hardened Public Web Portal strictly for Citizens & Officials (`public_portal.py`, `public_index.html`, `public_styles.css`, `public_app.js`), unified around **Dual Ticket IDs (`CT-*` & `OFF-*`)**, a **Weighted `0–100%` Priority Formula**, and shared pipe-delimited `.txt` persistence.
 
@@ -176,4 +178,3 @@ Run `python public_portal.py` and visit `http://localhost:8080/` for strict Citi
 
 - **C11 Build & Binary Verification:** Compiled `rural_grievance.c` with `-Wall -Wextra -Werror -std=c11` (`0` errors/warnings); verified `66`-record seeding (uniform `is_hazard == (priority >= 75)`, `OFF-501..511` unresolved escalated baseline, `OFF-517` resolved showcase), Tier-1 duplicate guard, Tier-2 co-petitioner linking (`OFF-502` weighted `75%` hazard promotion), hardware-locked `--bind-admin` / `Ctrl+Shift+A` SLA escalation (**3-day Hazard SLA** vs **7-day Standard SLA**), priority-sorted `print_unresolved_escalated_list()` exclusion on Resolve, and `|` → `/` sanitization.
 - **Public & Bridge Web Verification:** Verified `py_compile` on `portal_server.py` & `public_portal.py`, JS balance checks (`mode=None, stack=[]`) across `app.js` & `public_app.js`, HTTP `404` on `/admin*` & raw `.txt`/`.key` in `public_portal.py`, `/api/meta` and `/api/official/cases` `escalated_cases` sorting & resolved-case exclusion, RBAC & 3-attempt `429` lockouts, `PUBLIC` master log appends into `panchayat_records.txt`, and C CLI cross-reload parity.
-- **Documentation & Report Deliverables:** [Rural_Grievance_Capstone_Report.pdf](Rural_Grievance_Capstone_Report.pdf) & [Rural_Grievance_Data_Structure_Mapping.pdf](Rural_Grievance_Data_Structure_Mapping.pdf).
